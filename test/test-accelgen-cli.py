@@ -47,6 +47,14 @@ def main() -> None:
         assert "KDK has no System/Library/Extensions" in tilde_path.stderr
         assert not output.exists(), "an incomplete KDK must not create an output tree"
 
+        # Even if the Extensions directory exists, a missing framework binary
+        # must not leave an empty staging tree behind.
+        incomplete = home / "Incomplete.kdk"
+        (incomplete / "System" / "Library" / "Extensions").mkdir(parents=True)
+        incomplete_run = run("--kdk", str(incomplete), "--output-dir", str(output), home=home)
+        assert incomplete_run.returncode != 0
+        assert not output.exists(), "failed KDK inspection must not leave an output tree"
+
     print("accelgen CLI: explicit KDK required; KDK paths validated; output staging is deferred")
 
 
