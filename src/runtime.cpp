@@ -3821,13 +3821,13 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 			     why, waitingVmid, fence);
 			return false;
 		}
-		const bool headSharedWedged = head->shared &&
-			(head->sq >= kSharedQueues || sharedQ[head->sq].wedged);
-		const bool headSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, headSharedWedged);
+		const bool headSharedUnavailable = head->shared &&
+			(head->sq >= kSharedQueues || !sharedQ[head->sq].up || sharedQ[head->sq].wedged);
+		const bool headSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, headSharedUnavailable);
 		const uint32_t refreshedVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, headSafe);
 		if (!refreshedVmid) {
-			RLOG("gfx: %s: ring head moved or its compute state is unsafe (VMID %u, compute outstanding %u, runtime wedged %u, shared queue wedged %u); refusing VMID reset",
-			     why, head->vmid, head->ibOutstanding, rtWedged, headSharedWedged);
+			RLOG("gfx: %s: ring head moved or its compute state is unsafe (VMID %u, compute outstanding %u, runtime wedged %u, shared queue unavailable %u); refusing VMID reset",
+			     why, head->vmid, head->ibOutstanding, rtWedged, headSharedUnavailable);
 			return false;
 		}
 		if (refreshedVmid != resetVmid)
@@ -3869,9 +3869,9 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 			if (!back) {
 				RtClient *head = gfxOldestPending();
 				if (head) {
-					const bool nextSharedWedged = head->shared &&
-						(head->sq >= kSharedQueues || sharedQ[head->sq].wedged);
-					const bool nextSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, nextSharedWedged);
+					const bool nextSharedUnavailable = head->shared &&
+						(head->sq >= kSharedQueues || !sharedQ[head->sq].up || sharedQ[head->sq].wedged);
+					const bool nextSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, nextSharedUnavailable);
 					const uint32_t nextVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, nextSafe);
 					if (nextVmid) {
 						if (nextVmid != resetVmid)
@@ -4051,13 +4051,13 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	const uint32_t newest = c.gfxOutstanding ? c.gfxFences[c.gfxOutstanding - 1] : fence;
 	RtClient *head = gfxOldestPending();
 	RtClient *target = head ? head : &c;
-	const bool sharedQueueWedged = target->shared &&
+	const bool sharedQueueUnavailable = target->shared &&
 		(target->sq >= kSharedQueues || sharedQ[target->sq].wedged);
-	const bool resetSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, target->ibOutstanding != 0, sharedQueueWedged);
+	const bool resetSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, target->ibOutstanding != 0, sharedQueueUnavailable);
 	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, target->vmid, true, resetSafe);
 	if (!resetSafe) {
-		RLOG("gfx: %s: refusing head VMID reset (mode %u, compute outstanding %u, compute runtime wedged %u, shared queue wedged %u); using conservative gfx-ring wedge",
-		     why, vmShared, target->ibOutstanding, rtWedged, sharedQueueWedged);
+		RLOG("gfx: %s: refusing head VMID reset (mode %u, compute outstanding %u, compute runtime wedged %u, shared queue unavailable %u); using conservative gfx-ring wedge",
+		     why, vmShared, target->ibOutstanding, rtWedged, sharedQueueUnavailable);
 		gfxLogWaves(why);   // retain the read-only wave snapshot even when recovery is refused
 	}
 	if (head && head != &c)
