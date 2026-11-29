@@ -3622,7 +3622,7 @@ void RDNA4Compute::gfxClientRetire(RtClient &c) {
 // The CP consumes one ring stream: each client's first unretired fence gives an
 // ordering candidate for the oldest pending client IB. It is not proof of the active shader owner.
 RDNA4Compute::RtClient *RDNA4Compute::gfxOldestPending() {
-	uint32_t orders[kClientSlots] {};
+	unsigned int orders[kClientSlots] {};
 	for (uint32_t i = 0; i < kClientSlots; i++)
 		if (clients[i].active && clients[i].gfxOutstanding)
 			orders[i] = clients[i].gfxOrders[0];
@@ -3808,7 +3808,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 	uint32_t resetMask = 0;
 
 	// Wave capture and fault sampling take several milliseconds. Refresh both
-	// fence lists and reselect the true ring head immediately before any reset.
+	// fence lists and reselect the oldest unretired client candidate immediately before any reset.
 	for (RtClient &client : clients) {
 		gfxClientRetire(client);
 		retireIbFences(client);
@@ -3817,7 +3817,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 	if (!back) {
 		RtClient *head = gfxOldestPending();
 		if (!head) {
-			RLOG("gfx: %s: waiter VMID %u fence %u remains pending but no client ring head can be identified; refusing VMID reset",
+			RLOG("gfx: %s: waiter VMID %u fence %u remains pending but no active client with an unretired fence can be identified; refusing VMID reset",
 			     why, waitingVmid, fence);
 			return false;
 		}
@@ -3826,7 +3826,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 		const bool headSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, headSharedUnavailable);
 		const uint32_t refreshedVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, headSafe);
 		if (!refreshedVmid) {
-			RLOG("gfx: %s: ring head moved or its compute state is unsafe (VMID %u, compute outstanding %u, runtime wedged %u, shared queue unavailable %u); refusing VMID reset",
+			RLOG("gfx: %s: oldest unretired candidate is no longer safe to reset (VMID %u, compute outstanding %u, runtime wedged %u, shared queue unavailable %u); refusing VMID reset",
 			     why, head->vmid, head->ibOutstanding, rtWedged, headSharedUnavailable);
 			return false;
 		}
@@ -3859,7 +3859,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 		     why, 1u << targetVmid, attempt, waitingVmid, back ? "came through" : "did not come", rdGc(GrbmStatus), rdGc(CpStat));
 
 		// If the first reset released the head IB but not the waiting client's fence, retire completed client fences and
-		// redirect the second bounded attempt to the new ring head. This avoids resetting the same, already-finished client.
+		// redirect the second bounded attempt to the new oldest unretired candidate. This avoids resetting the same, already-finished client.
 		if (!back && attempt == 1) {
 			for (RtClient &client : clients) {
 				gfxClientRetire(client);
@@ -3880,12 +3880,12 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 						resetVmid = nextVmid;
 					} else {
 						resetVmid = 0;
-						RLOG("gfx: %s: next ring head VMID %u has compute work or an unhealthy compute queue; no second VMID reset",
+						RLOG("gfx: %s: next unretired candidate VMID %u has compute work or an unavailable compute queue; no second VMID reset",
 						     why, head->vmid);
 					}
 				} else {
 					resetVmid = 0;
-					RLOG("gfx: %s: no next ring head after first reset; no second VMID reset", why);
+					RLOG("gfx: %s: no next unretired candidate after first reset; no second VMID reset", why);
 				}
 			}
 		}
