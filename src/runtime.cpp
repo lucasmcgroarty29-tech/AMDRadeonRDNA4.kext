@@ -4008,9 +4008,11 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	const bool sharedQueueWedged = target->shared && target->sq < kSharedQueues && sharedQ[target->sq].wedged;
 	const bool resetSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, target->ibOutstanding != 0, sharedQueueWedged);
 	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, target->vmid, true, resetSafe);
-	if (!resetSafe)
+	if (!resetSafe) {
 		RLOG("gfx: %s: refusing head VMID reset (mode %u, compute outstanding %u, compute runtime wedged %u, shared queue wedged %u); using conservative gfx-ring wedge",
 		     why, vmShared, target->ibOutstanding, rtWedged, sharedQueueWedged);
+		gfxLogWaves(why);   // retain the read-only wave snapshot even when recovery is refused
+	}
 	if (head && head != &c)
 		RLOG("gfx: waiter VMID %u fence %u timed out; oldest unretired ring IB belongs to PID %d (%s), VMID %u, fence %u",
 		     c.vmid, newest, head->pid, head->proc, head->vmid, head->gfxFences[0]);
