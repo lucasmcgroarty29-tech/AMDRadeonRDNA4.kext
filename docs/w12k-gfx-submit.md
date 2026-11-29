@@ -104,6 +104,10 @@ busy and the GC powered (this is unmeasured; a stuck wave of a *gfx* pipeline do
 client's outstanding gfx IBs before unmapping anything, and wedge the ring the same way if they do not finish. A client that dies with a gfx IB in flight is handled by `rtRelease`
 (`clientClose`/`clientDied`) the same way. While a wait runs `rtLock` is held (as for compute): other runtime calls wait, the present timer retries.
 
+### Waiter VMID versus active shader VMIDs
+
+At a graphics timeout, the client whose fence is being waited on is not necessarily the VMID that owns the shader waves currently blocking the ring. The recovery diagnostic therefore reports an aggregate active-wave count for every VMID alongside the waiting VMID, as well as detailed program-counter groups keyed by both PC and VMID. Treat a different VMID as diagnostic evidence only: multiple clients may have valid work in flight, and the report does not prove which wave is preventing forward progress. The recovery code deliberately continues to reset only the waiting VMID; automatically resetting another VMID requires stronger evidence and a separately reviewed recovery policy.
+
 ### State between clients, and the GE rings
 
 The ring's context/SH/uconfig registers are global: a client stream leaves whatever it set. **Decision: the kernel does not reset them per submission.** Each stream (`gfx12_draw.h`,
