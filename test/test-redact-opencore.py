@@ -43,6 +43,11 @@ def main() -> None:
             "Add": {
                 "PciRoot(0x0)/Pci(0x1,0x0)": {
                     "ROM": bytes.fromhex("aabbccddeeff"),
+                    "SystemSerialNumber": "NON-IDENTITY-PROPERTY",
+                    "MLB": "NON-IDENTITY-MLB",
+                    "SystemUUID": "NON-IDENTITY-UUID",
+                    "BoardSerialNumber": "NON-IDENTITY-BOARD",
+                    "ChassisSerialNumber": "NON-IDENTITY-CHASSIS",
                     "AAPL,slot-name": "Slot-1",
                 }
             }
@@ -72,6 +77,13 @@ def main() -> None:
         assert smbios["ChassisSerialNumber"] == "REDACTED-CHASSIS-SERIAL"
         assert smbios["BIOSVendor"] == "Apple"
         assert cleaned["DeviceProperties"] == sample["DeviceProperties"]
+        device_props = cleaned["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x1,0x0)"]
+        assert device_props["ROM"] == bytes.fromhex("aabbccddeeff")
+        assert device_props["SystemSerialNumber"] == "NON-IDENTITY-PROPERTY"
+        assert device_props["MLB"] == "NON-IDENTITY-MLB"
+        assert device_props["SystemUUID"] == "NON-IDENTITY-UUID"
+        assert device_props["BoardSerialNumber"] == "NON-IDENTITY-BOARD"
+        assert device_props["ChassisSerialNumber"] == "NON-IDENTITY-CHASSIS"
         assert cleaned["Kernel"] == sample["Kernel"]
         assert plistlib.loads(source.read_bytes()) == sample
 
