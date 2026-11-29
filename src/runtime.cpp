@@ -3585,9 +3585,10 @@ IOReturn RDNA4Compute::rtWaitFence(const void *owner, uint32_t fence, uint32_t t
  *    fence dword (VMID0 MC address); 15 dwords.  No ring-side VM flush / pipeline sync / HDP flush / COND_EXEC: see the doc.
  *  - the kernel's own gfx work (stageGfxRing/stageGfxDraw/gfxPark) runs on the bring-up thread without rtLock while bringupRunning is
  *    set; client submissions hold rtLock and refuse while it is set, so the ring has one user at a time.
- *  - a client IB that does not finish in its wait's time is ended: its address space's waves are reset and the ring carries on
- *    (gfxRingRelease, since 2026-10-07). Only if that does not bring the client's fence is the ring wedged as before: PFP/ME are halted
- *    and gfx submissions refused until the next bring-up; compute queues, the display and the other runtime selectors are unaffected. */
+ *  - a client IB that does not finish in its wait's time is ended by gfxRingRelease's bounded VMID-reset attempts. If the newest
+ *    client fence arrives, that client's work can be retired; the ring remains available only if it was not already wedged. If the
+ *    fence does not arrive, gfxClientWedge halts PFP/ME and refuses new gfx submissions until the next bring-up. A later fence
+ *    completion does not clear an existing wedge. Compute queues, the display and other runtime selectors are unaffected. */
 
 IOReturn RDNA4Compute::gfxClientReady() const {
 	if (!gfxMode)
