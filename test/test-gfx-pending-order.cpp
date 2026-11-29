@@ -25,14 +25,24 @@ constexpr bool equalOrderKeepsFirst() {
 	return RDNA4::oldestPendingIndex(orders, 3) == 1;
 }
 
+constexpr bool resetCandidatePolicy() {
+	return RDNA4::gfxResetCandidateVmid(0, 8, 10, true) == 10 &&
+	       RDNA4::gfxResetCandidateVmid(1, 8, 10, true) == 10 &&
+	       RDNA4::gfxResetCandidateVmid(0, 8, 0, false) == 8 &&
+	       RDNA4::gfxResetCandidateVmid(2, 8, 10, true) == 0 &&
+	       RDNA4::gfxResetCandidateVmid(2, 8, 0, false) == 0;
+}
+
 static_assert(normalOrder());
 static_assert(wrappedOrder());
 static_assert(emptyOrder());
 static_assert(equalOrderKeepsFirst());
+static_assert(resetCandidatePolicy());
 
 int main() {
 	const unsigned int orders[] = { 0, 30, 10, 20, 0 };
 	assert(RDNA4::oldestPendingIndex(orders, 5) == 2);
-	std::puts("gfx pending order: selects oldest client IB, ignores empty slots, handles sequence wrap");
+	assert(RDNA4::gfxResetCandidateVmid(2, 8, 10, true) == 0);
+	std::puts("gfx pending order: head selection, sequence wrap, and pooled-VMID reset policy pass");
 	return 0;
 }
