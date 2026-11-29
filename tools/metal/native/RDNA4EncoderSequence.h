@@ -8,16 +8,16 @@ namespace enc {
 // Keeping the proposed picture's GOP index separate prevents a failed IDR from
 // resetting the sequence state of the last successfully encoded reference.
 struct SequenceState {
-	std::ustd::int32_t frame = 0;
-	std::ustd::int32_t sinceKey = 0;
-	std::ustd::int32_t idrId = 0;
+	std::uint32_t frame = 0;
+	std::uint32_t sinceKey = 0;
+	std::uint32_t idrId = 0;
 	std::int32_t lastSlot = -1;
 
-	constexpr bool shouldKey(bool forceKey, std::ustd::int32_t keyInterval) const noexcept {
+	constexpr bool shouldKey(bool forceKey, std::uint32_t keyInterval) const noexcept {
 		return forceKey || lastSlot < 0 || (keyInterval && sinceKey >= keyInterval);
 	}
 
-	constexpr std::ustd::int32_t pictureSinceKey(bool key) const noexcept {
+	constexpr std::uint32_t pictureSinceKey(bool key) const noexcept {
 		return key ? 0 : sinceKey;
 	}
 
