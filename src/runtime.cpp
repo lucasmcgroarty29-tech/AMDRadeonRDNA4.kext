@@ -3647,7 +3647,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 	};
 	for (uint32_t pass = 0; pass < 3; pass++) {
 		Kind kinds[kKinds] {};
-		uint32_t meVmidWaves[4][16] {};
+		unsigned int meVmidWaves[4][16] {};
 		uint32_t valid = 0, used = 0;
 		for (uint32_t se = 0; se < 4; se++)
 			for (uint32_t sa = 0; sa < 2; sa++)
