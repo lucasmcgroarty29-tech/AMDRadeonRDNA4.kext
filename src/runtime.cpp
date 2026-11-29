@@ -3648,7 +3648,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 	for (uint32_t pass = 0; pass < 3; pass++) {
 		Kind kinds[kKinds] {};
 		unsigned int meVmidWaves[4][16] {};
-		uint32_t valid = 0, used = 0;
+		uint32_t valid = 0, used = 0, omittedWaves = 0;
 		for (uint32_t se = 0; se < 4; se++)
 			for (uint32_t sa = 0; sa < 2; sa++)
 				for (uint32_t instance = 0; instance < 16; instance++) {
@@ -3667,15 +3667,20 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 						uint32_t k = 0;
 						while (k < used && !RDNA4::sameWaveGroup(kinds[k].pc, kinds[k].hw2 >> 24 & 0xf, kinds[k].hw2 >> 8 & 3, kinds[k].hw2 >> 4 & 3, pc, vmid, me, pipe))
 							k++;
-						if (k == used && used < kKinds)
-							kinds[used++] = { pc, 0, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), hw2, sq(wave, kExecLo),
-							                  (instance | sa << 8 | se << 16) << 5 | wave };
+						if (k == used) {
+							if (used < kKinds)
+								kinds[used++] = { pc, 0, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), hw2, sq(wave, kExecLo),
+								                  (instance | sa << 8 | se << 16) << 5 | wave };
+							else
+								omittedWaves++;
+						}
 						if (k < used)
 							kinds[k].count++;
 					}
 				}
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
-		RLOG("gfx: %s: waves, pass %u: %u valid at %u PC/VMID groups", why, pass, valid, used);
+		RLOG("gfx: %s: waves, pass %u: %u valid, %u PC/VMID/ME/pipe groups, %u waves omitted from detail (cap %u)",
+		     why, pass, valid, used, omittedWaves, kKinds);
 		// The timed-out waiter is not necessarily the VMID owning the waves that
 		// stopped the ring. Report all VMIDs, but keep recovery scoped to the
 		// waiter until there is stronger evidence for choosing a different owner.
