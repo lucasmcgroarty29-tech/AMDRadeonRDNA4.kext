@@ -3647,7 +3647,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 	};
 	for (uint32_t pass = 0; pass < 3; pass++) {
 		Kind kinds[kKinds] {};
-		uint32_t vmidWaves[16] {};
+		uint32_t meVmidWaves[4][16] {};
 		uint32_t valid = 0, used = 0;
 		for (uint32_t se = 0; se < 4; se++)
 			for (uint32_t sa = 0; sa < 2; sa++)
@@ -3660,10 +3660,12 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 						valid++;
 						const uint64_t pc = sq(wave, kPcLo) | static_cast<uint64_t>(sq(wave, kPcHi)) << 32;
 						const uint32_t hw2 = sq(wave, kHwId2);
+						const uint32_t me = hw2 >> 8 & 3;
+						const uint32_t pipe = hw2 >> 4 & 3;
 						const uint32_t vmid = hw2 >> 24 & 0xf;
-						RDNA4::addWaveVmidCount(vmidWaves, vmid);
+						RDNA4::addWaveMeVmidCount(meVmidWaves, me, vmid);
 						uint32_t k = 0;
-						while (k < used && !RDNA4::sameWaveGroup(kinds[k].pc, kinds[k].hw2 >> 24 & 0xf, pc, vmid))
+						while (k < used && !RDNA4::sameWaveGroup(kinds[k].pc, kinds[k].hw2 >> 24 & 0xf, kinds[k].hw2 >> 8 & 3, kinds[k].hw2 >> 4 & 3, pc, vmid, me, pipe))
 							k++;
 						if (k == used && used < kKinds)
 							kinds[used++] = { pc, 0, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), hw2, sq(wave, kExecLo),
@@ -3677,14 +3679,16 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 		// The timed-out waiter is not necessarily the VMID owning the waves that
 		// stopped the ring. Report all VMIDs, but keep recovery scoped to the
 		// waiter until there is stronger evidence for choosing a different owner.
-		for (uint32_t vmid = 0; vmid < 16; vmid++) {
-			if (!vmidWaves[vmid])
-				continue;
-			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
-			const int slot = vmid ? vmClientSlotByPasid(pasid) : -1;
-			RLOG("gfx: %s: wave VMID summary: VMID %u has %u active waves, %s waiter VMID %u, PASID %u, client slot %d, pid %d (%s)",
-			     why, vmid, vmidWaves[vmid], vmid == waitingVmid ? "matches" : "differs from", waitingVmid, pasid, slot,
-			     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
+		for (uint32_t me = 0; me < 4; me++) {
+			for (uint32_t vmid = 0; vmid < 16; vmid++) {
+				if (!meVmidWaves[me][vmid])
+					continue;
+				const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
+				const int slot = vmid ? vmClientSlotByPasid(pasid) : -1;
+				RLOG("gfx: %s: wave ME/VMID summary: ME %u VMID %u has %u active waves, %s waiter VMID %u, PASID %u, client slot %d, pid %d (%s)",
+				     why, me, vmid, meVmidWaves[me][vmid], vmid == waitingVmid ? "matches" : "differs from", waitingVmid, pasid, slot,
+				     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
+			}
 		}
 		for (uint32_t k = 0; k < used; k++) {
 			const uint32_t vmid = kinds[k].hw2 >> 24 & 0xf;
