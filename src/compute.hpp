@@ -1016,6 +1016,7 @@ private:
 		uint64_t gfxFenceMc { 0 };
 		uint32_t gfxFence { 0 };
 		uint32_t gfxFences[kMaxGfxIbOutstanding] {};
+		uint32_t gfxOrders[kMaxGfxIbOutstanding] {};   // global gfx-ring submission order, parallel to gfxFences
 		uint32_t gfxOutstanding { 0 };
 		uint64_t *tableShadow { nullptr };
 		Pm4::Queue pm4;
@@ -1252,14 +1253,17 @@ private:
 	bool     gfxWedged { false };                          // a client gfx IB timed out: the gfx ring is given up until the next bring-up
 	bool     gfxParked { false };                          // gfxPark halted PFP/ME (probe boots)
 	uint32_t gfxClientPending { 0 };                       // client submissions not yet retired, all clients
+	uint32_t gfxSubmitOrder { 0 };                      // monotonic order assigned to each client IB; zero is reserved
 	IOReturn gfxClientReady() const;                       // kIOReturnSuccess when a client may use the ring now
 	void     gfxClientRetire(RtClient &client);
+	RtClient *gfxOldestPending();                       // head-of-line client IB across the serialised gfx ring
 	IOReturn gfxClientEmit(RtClient &client, uint64_t ibVa, uint32_t dwords, uint32_t &fence);
 	bool     gfxClientWait(RtClient &client, uint32_t fence, uint32_t timeoutMs, uint64_t &ns, const char *why, bool pause = false,
 	                       uint32_t firstPoll = 0);   // firstPoll: the busy polls already made (rtWaitGfxFence's, unlocked)
 	bool     pauseUnlocked(const RtClient &client, const void *owner);
 	void     gfxClientWedge(const char *why);
-	bool     gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why);   // end one address space's hung work
+	bool     gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, const volatile uint32_t *fenceWord, uint32_t fence,
+	                        const char *why);   // reset the ring head while waiting for the caller's fence
 	void     gfxLogWaves(const char *why);   // where the shader waves are, at a gfx hang
 	void     dumpWave(const char *why, uint64_t pc, uint32_t at, uint32_t vmid);   // one stuck wave's registers and code
 	bool     clientRead(int slot, uint64_t va, void *out, uint32_t bytes);   // a client's memory by its GPU VA (caller holds rtLock)
