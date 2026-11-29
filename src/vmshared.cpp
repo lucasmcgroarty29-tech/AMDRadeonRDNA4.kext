@@ -17,6 +17,7 @@
 //  fences stay in order. Default off; the per-client-HQD path is untouched when off.
 //
 #include "compute.hpp"
+#include "gfx_wave_group.hpp"
 #include "klog.hpp"
 
 #include <IOKit/IOLib.h>
