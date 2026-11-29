@@ -689,11 +689,14 @@ bool RDNA4Compute::sparseOpen(RtClient &c, uint32_t quotaPages) {
 
 /* Give a sparse client's table memory back. With clearVram the VRAM pages are first overwritten with zeros (a stale PTE page must not be
  * readable through a reused chunk); after a resume the VRAM is gone and only the host memory is freed. */
-void RDNA4Compute::sparseTeardown(RtClient &c, bool clearVram) {
+void RDNA4Compute::sparseTeardown(RtClient &c, bool clearVram, bool translationsInvalidated) {
 	if (!c.sp)
 		return;
 	bool vramCleared = !clearVram;
-	if (clearVram) {
+	if (clearVram && !translationsInvalidated) {
+		vramCleared = false;
+		RLOG("vmid %u: sparse page-table backing retained because VMID invalidation was not confirmed", c.vmid);
+	} else if (clearVram) {
 		for (uint32_t id = 0; id < c.sp->s.idCount(); id++) {
 			uint64_t *shadow = nullptr, heapOffset = 0;
 			if (!c.sp->s.pageAt(id, shadow, heapOffset))
@@ -4566,21 +4569,32 @@ void RDNA4Compute::rtRelease(const void *owner) {
 		RLOG("client closed: %s %u buffer(s), %u program(s)",
 		     mappingsForgotten ? "released" : "retained", nb, np);
 	if (c && vmEnabled) {
+		const uint32_t closingVmid = c->vmid;
+		bool ownedVmidsReleased = true;
 		if (c->shared) {
 			/* No HQD to dequeue. Jobs still in flight on the shared queue must finish before the tables go: wait (bounded) for
 			 * the client's fence, and recover the queue (kill this VMID's waves) if they do not. */
 			vmOpTrace("release (shared)", c->vmid, c->pipe, c->queue);   // its jobs were waited for before its buffers went
 			rdna4Step("rtRelease: shared client, VM context off");
-			if (vmShared == 2)
-				vmReleaseVmids(*c);    // every VMID the client owns: context off, IH LUT cleared, flushed, back to the pool
-			else
-				wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + c->vmid - 1 }, 0);   // the context goes off before its tables do
+			if (vmShared == 2) {
+				ownedVmidsReleased = vmReleaseVmids(*c);
+			} else if (c->vmid >= Vmid::kFirst && c->vmid <= Vmid::kLast) {
+				const Reg context { 0, GcCtx1Cntl.dword + c->vmid - 1 };
+				wr(IpDiscovery::HwGc, context, 0);
+				const bool contextDisabled = rdGc(context) == 0;
+				const bool invalidated = contextDisabled && vmInvalidate(c->vmid, "client close");
+				ownedVmidsReleased = contextDisabled && invalidated;
+				if (!ownedVmidsReleased) {
+					vmidUsed[c->vmid] = true;
+					RLOG("vmid %u: shared client context teardown not acknowledged; page-table backing retained", c->vmid);
+				}
+			}
 		} else {
 			/* The private HQD was already dequeued above, before any client allocation was released. */
 		}
 		if (c->sp) {
-			/* Sparse tables: zero every backed page in VRAM, then give the chunks and the wired shadow pages back. */
-			sparseTeardown(*c, true);
+			/* Sparse chunks are reusable only after the owning VMID translations were retired. */
+			sparseTeardown(*c, true, ownedVmidsReleased);
 			RLOG("client slot %d (PASID %u) closed: page tables freed (%u shadow pages still wired in all)",
 			     static_cast<int>(c - clients), c->pasid, sparseShadowPages);
 			*c = RtClient {};
@@ -4590,18 +4604,31 @@ void RDNA4Compute::rtRelease(const void *owner) {
 		 * live object leaves untouched PDEs/PTEs behind, so clear the complete
 		 * image before releasing the VMID or its backing VRAM. */
 		rdna4Step("rtRelease: clearing the page table in VRAM (vmTableSync)");
-		bzero(c->tableShadow, kVmTableBytes);
-		const bool tableCleared = vmTableSync(*c, 0, kVmTableBytes);
-		if (!tableCleared)
-			RLOG("vmid %u: page-table teardown clear failed; retaining backing allocation to prevent stale tables being reused", c->vmid);
+		bool tableCleared = false;
+		if (ownedVmidsReleased) {
+			bzero(c->tableShadow, kVmTableBytes);
+			tableCleared = vmTableSync(*c, 0, kVmTableBytes);
+			if (!tableCleared)
+				RLOG("vmid %u: page-table teardown clear failed; retaining backing allocation to prevent stale tables being reused", closingVmid);
+		} else {
+			RLOG("vmid %u: page-table clear skipped because VMID retirement was not confirmed; retaining backing", closingVmid);
+		}
 		rdna4Step("rtRelease: TLB invalidate");
-		const bool invalidated = vmInvalidate(c->vmid, "client close");
+		bool contextDisabled = ownedVmidsReleased;
+		bool invalidated = ownedVmidsReleased;
+		if (!(c->shared && vmShared == 2) && c->vmid >= Vmid::kFirst && c->vmid <= Vmid::kLast) {
+			const Reg context { 0, GcCtx1Cntl.dword + c->vmid - 1 };
+			wr(IpDiscovery::HwGc, context, 0);
+			contextDisabled = rdGc(context) == 0;
+			invalidated = contextDisabled && vmInvalidate(c->vmid, "client close");
+		}
 		rdna4Step("rtRelease: done");
 		/* A timed-out invalidate means this VMID may still cache translations into
 		 * the old table. Keep both the VMID and its backing allocation retired. */
-		vmidUsed[c->vmid] = !invalidated;
+		if (!(c->shared && vmShared == 2))
+			vmidUsed[closingVmid] = !tableCleared || !ownedVmidsReleased || !contextDisabled || !invalidated;
 		if (!invalidated)
-			RLOG("vmid %u: close invalidate timed out; VMID and page-table backing retained until GPU reset", c->vmid);
+			RLOG("vmid %u: close teardown not acknowledged; VMID and page-table backing retained until GPU reset", closingVmid);
 		if (!c->shared)
 			queueUsed[c->pipe][c->queue] = false;
 		IOFree(c->tableShadow, kVmTableBytes);
@@ -4612,11 +4639,11 @@ void RDNA4Compute::rtRelease(const void *owner) {
 				devHeap.free(c->tableOffset);
 		}
 		if (c->shared)
-			RLOG("vmid %u: shared-queue client closed, page-table backing %s", c->vmid,
+			RLOG("vmid %u: shared-queue client closed, page-table backing %s", closingVmid,
 			     tableCleared && invalidated ? "freed" : "retained after clear/invalidate failure");
 		else
 			RLOG("vmid %u: client closed, MEC1 pipe %u queue %u and page-table backing %s",
-			     c->vmid, c->pipe, c->queue, tableCleared && invalidated ? "freed" : "retained after clear/invalidate failure");
+			     closingVmid, c->pipe, c->queue, tableCleared && invalidated ? "freed" : "retained after clear/invalidate failure");
 		*c = RtClient {};
 	} else if (c) {
 		*c = RtClient {};
