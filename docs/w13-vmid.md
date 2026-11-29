@@ -200,8 +200,11 @@ design choice, not something measured here.]
 
 PASID is what the IH stamps into a fault vector: `gmc_v12_0_process_interrupt` (`gmc_v12_0.c:92-160`) logs `entry->vmid`, `entry->pasid`,
 looks the task up by PASID, reads and clears `GCVM_L2_PROTECTION_FAULT_STATUS`. The vector carries `vmid` and `pasid` (`ih.hpp:28-36`,
-`ihdecode.cpp:15-28` decode both; the kext does not program the LUT, so `pasid` is always 0 today). With per-job VMIDs the LUT is
-what keeps a *late* fault attributable after the VMID was rebound.
+`ihdecode.cpp:15-28` decode both). In the fixed-VMID modes the kext does not program the IH VMID LUT, so PASID may remain 0. In
+`rdna4-vmshared=2`, `vmAcquire` writes `IH_VMID_n_LUT` to the client's PASID (`slot + 1`) when a VMID is rebound, and
+`vmReleaseVmids` clears the entry when that client releases its VMIDs. Reusing a VMID already owned by the same client retains its existing
+mapping. The recovery diagnostics read the current LUT to attribute active waves to a client; this is best-effort, log-only attribution and
+can race with a rebind or release. It is not, by itself, authority to reset a VMID other than the one whose fence timed out.
 
 ### 2.5 KFD and MES (the other two models)
 
