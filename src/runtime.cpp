@@ -1451,7 +1451,10 @@ bool RDNA4Compute::vmBootSelfTest() {
 			 * so the tests below (an IB through the same tables) pass in the emulator. */
 			if (hqdStop())
 				hqd = false;
-			(void)vmContextInit(c);
+			if (!vmContextInit(c)) {
+				invalidationFailed = true;
+				RLOG("vm: force-fail recovery context restore failed; diagnostics abandoned");
+			}
 			if (!vmInvalidate(vmid, "force-fail 2")) {
 				invalidationFailed = true;
 				RLOG("vm: force-fail recovery invalidate failed; diagnostics abandoned");
@@ -1664,16 +1667,22 @@ bool RDNA4Compute::vmBootSelfTest() {
 					}
 				} else if (v == kC) {
 					c.rootPhys = c.rootMc;
-					if (!buildTables() || !vmContextInit(c))
-						RLOG("vm: variant c: table rebuild failed");
+					if (!buildTables() || !vmContextInit(c)) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: variant c: table/context rebuild failed; submission abandoned");
+					}
 				} else if (v == kD || v == kE || v == kG) {
 					/* PTE flag variants against the default (amdgpu's) encoding, rebuilt
 					 * through the normal table path.  d: the round 2-4 encoding without
 					 * IS_PTE; e: SNOOPED added to VRAM PTEs; g: every leaf EXECUTABLE. */
 					vmPteSet = v == kE ? GpuVm::kSnooped : 0;
 					vmPteClear = v == kD ? GpuVm::kIsPte : v == kG ? GpuVm::kExecutable : 0;
-					if (!buildTables())
-						RLOG("vm: variant: table rebuild failed");
+					if (!buildTables()) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: variant: table rebuild failed; submission abandoned");
+					}
 				} else if (v == kO) {
 					/* The context in the order amdgpu ends up with: disabled, base, range,
 					 * caches invalidated (gfxhub_v12_0_init_cache_regs CNTL2 pulses), then
@@ -1698,15 +1707,21 @@ bool RDNA4Compute::vmBootSelfTest() {
 					/* The same context and tables on another KFD VMID: is VMID 8 special? */
 					curVmid = 12;
 					c.vmid = curVmid;
-					if (!vmContextInit(c))
-						RLOG("vm: variant V: VMID %u context setup failed", curVmid);
+					if (!vmContextInit(c)) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: variant V: VMID %u context setup failed; submission abandoned", curVmid);
+					}
 				} else if (v == kT) {
 					/* The same tables written by the CPU through the BAR (amdgpu_vm_cpu
 					 * style + HDP flush) into the CPU-visible pool, no SDMA involved. */
 					vmTableCpu = kVmTableCpu;
 					c.rootMc = poolMc(kVmTableCpu);
-					if (!gpuPhysical(c.rootMc, c.rootPhys) || !buildTables() || !vmContextInit(c))
-						RLOG("vm: variant T: table build failed");
+					if (!gpuPhysical(c.rootMc, c.rootPhys) || !buildTables() || !vmContextInit(c)) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: variant T: table/context build failed; submission abandoned");
+					}
 				}
 				if (!invalidationFailed) {
 					gcFaultClear();
@@ -1774,8 +1789,12 @@ bool RDNA4Compute::vmBootSelfTest() {
 					vmTableCpu = 0;
 					c.rootPhys = savedPhys;
 					c.rootMc = savedMc;
-					if (!buildTables() || !vmContextInit(c))
-						RLOG("vm: variant: table restore failed");
+					if (!buildTables() || !vmContextInit(c)) {
+						invalidationFailed = true;
+						vmidUsed[vmid] = true;
+						abandon = true;
+						RLOG("vm: variant: table/context restore failed; VMID and backing retained");
+					}
 				}
 				gcFaultClear();
 				if (!vmInvalidate(vmid, "variant restore")) {
