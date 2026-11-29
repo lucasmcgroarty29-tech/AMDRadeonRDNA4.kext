@@ -100,10 +100,15 @@ def main() -> None:
         assert plistlib.loads(alias.read_bytes()) == sample
 
         symlink_alias = directory / "symlink-config.plist"
-        symlink_alias.symlink_to(source)
-        symlink = run(str(source), "-o", str(symlink_alias), "--force")
-        assert symlink.returncode != 0
-        assert plistlib.loads(source.read_bytes()) == sample
+        try:
+            symlink_alias.symlink_to(source)
+        except (OSError, NotImplementedError) as exc:
+            # Windows commonly restricts symlink creation for non-admin users.
+            print(f"Skipping symlink-alias check (symlinks unavailable): {exc}")
+        else:
+            symlink = run(str(source), "-o", str(symlink_alias), "--force")
+            assert symlink.returncode != 0
+            assert plistlib.loads(source.read_bytes()) == sample
 
         # --force must still work for a separate, existing destination.
         output.write_text("old output", encoding="utf-8")
