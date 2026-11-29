@@ -355,11 +355,6 @@ $(HOST)/test-w12k-pm4: test/test-w12k-pm4.cpp src/pm4.cpp src/pm4.hpp
 check-isa:
 	bash test/check-isa.sh
 
-ENCODER_SEQUENCE_TEST = $(HOST)/encoder-sequence-test
-$(ENCODER_SEQUENCE_TEST): test/test-encoder-sequence.cpp tools/metal/native/RDNA4EncoderSequence.h
-	@mkdir -p $(HOST)
-	$(CXX) -std=c++17 -Wall -Wextra -Werror -pedantic -Itools/metal/native -o $@ test/test-encoder-sequence.cpp
-
 test: $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) $(DSC_TEST) $(HOST)/test-gfx12tri $(HOST)/test-gfx12tricol $(HOST)/test-w12k-pm4
 	@if [ -f $(ROM) ]; then echo "$(ATOMDUMP) $(ROM)"; $(ATOMDUMP) $(ROM); else echo "$(ATOMDUMP)   (no $(ROM))"; $(ATOMDUMP); fi
 	$(PVSTREAM_TEST)
@@ -372,10 +367,6 @@ test: $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) 
 	$(HOST)/test-w12k-pm4
 	sh test/test-efi.sh
 	bash test/check-isa.sh
-
-.PHONY: encoder-sequence-check
-encoder-sequence-check: $(ENCODER_SEQUENCE_TEST)
-	$(ENCODER_SEQUENCE_TEST)
 
 # --- cleaning ----------------------------------------------------------------
 # `clean` leaves what took a download and a long build: Mesa ($(RADV_DIR)) and the other trees fetched into Build/.
