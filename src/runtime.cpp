@@ -1178,6 +1178,7 @@ bool RDNA4Compute::vmBootSelfTest() {
 	if (!context)
 		RLOG("vm: boot VM context setup failed (VMID %u)", vmid);
 	bool hqd = false, inactive = true, fence = false, data = false, clean = false;
+	bool invalidationFailed = false;
 	uint32_t forceFail = 0;
 	(void)PE_parse_boot_argn("rdna4-vm-force-fail", &forceFail, sizeof(forceFail));
 	/* rdna4-vm-diag (default 0 = off): which hardware-writing diagnostics may run
@@ -1313,7 +1314,11 @@ bool RDNA4Compute::vmBootSelfTest() {
 			logGcFault("vm: boot: fault latched before the test");
 		gcFaultClear();
 		trail(first ? "vm: context invalidate" : "vm: variant invalidate");
-		(void)vmInvalidate(curVmid, "boot context enable");
+		if (!vmInvalidate(curVmid, "boot context enable")) {
+			invalidationFailed = true;
+			RLOG("vm: boot%s: context TLB invalidate failed; queue launch aborted", tag);
+			return false;
+		}
 		if (!first) {
 			/* A fresh queue: clear the report/poll/data/fence pages and the
 			 * ring, and start the PM4 writer over. */
@@ -1438,7 +1443,7 @@ bool RDNA4Compute::vmBootSelfTest() {
 			wr(IpDiscovery::HwGc, Reg { 0, GcCtx1PtEndHi.dword + 2 * (vmid - 1) }, 0);
 		}
 		(void)attempt("", true);
-		if (forceFail == 2 && !(fence && data && clean)) {
+		if (!invalidationFailed && forceFail == 2 && !(fence && data && clean)) {
 			/* Test hook, mode 2: the fault is "HQD side only": put the context back,
 			 * so the tests below (an IB through the same tables) pass in the emulator. */
 			if (hqdStop())
@@ -1458,16 +1463,23 @@ bool RDNA4Compute::vmBootSelfTest() {
 			 * Each test changes one thing, logs its fault status and puts the
 			 * setting back.  A passing test is only reported; the runtime stays
 			 * disabled this boot.  A dequeue that times out abandons the rest. */
-			bool abandon = !diag;
+			bool abandon = !diag || invalidationFailed;
 			if (!diag) {
 				RLOG("vm: baseline failed; write diagnostics are off (rdna4-vm-diag=4065 runs "
 				     "F, E4, control, o, V, d, e, g, T; 30 runs a, b, c, E2)");
+			} else if (invalidationFailed) {
+				RLOG("vm: baseline invalidation failed; write diagnostics abandoned");
+				abandon = true;
 			} else if (!hqdStop()) {
 				RLOG("vm: HQD dequeue timed out; diagnostics abandoned");
 				abandon = true;
 			} else {
 				hqd = false;   /* stopped: nothing left to dequeue at the end */
-				(void)vmInvalidate(vmid, "variant cleanup");
+				if (!vmInvalidate(vmid, "variant cleanup")) {
+					invalidationFailed = true;
+					abandon = true;
+					RLOG("vm: variant cleanup invalidate failed; remaining diagnostics abandoned");
+				}
 			}
 			const uint32_t savedL4 = rdGc(GcL2Cntl4);
 			const uint32_t savedC0[4] = { rdGc(GcCtx0PtStartLo), rdGc(GcCtx0PtStartHi),
@@ -1494,11 +1506,16 @@ bool RDNA4Compute::vmBootSelfTest() {
 				const bool mapped = ibDw && vmMap(c, ibVa, poolMc(ibOff), 0x1000, true);
 				const bool queueOk = mapped && eq.init(poolDw(q7 + kVmPq), poolMc(q7 + kVmPq), kPqSize);
 				gcFaultClear();
-				(void)vmInvalidate(vmid, "E4");
+				const bool e4Invalidated = vmInvalidate(vmid, "E4");
+				if (!e4Invalidated) {
+					invalidationFailed = true;
+					abandon = true;
+					RLOG("vm: E4 invalidate failed; scratch queue launch skipped");
+				}
 				bool e4Fence = false, e4Hqd = false;
 				volatile uint32_t *e4FenceCpu = poolDw(q7 + kVmFence);
 				const uint32_t seq = 0x564d0004;
-				if (queueOk) {
+				if (queueOk && e4Invalidated) {
 					e4Hqd = hqdInitFor(false, 1, 3, 0, poolMc(q7 + kVmMqd), poolMc(q7 + kVmEop) >> 8,
 					                   poolMc(q7 + kVmPq) >> 8, poolMc(q7 + kVmRptr),
 					                   poolMc(q7 + kVmWptr), db);
@@ -1544,7 +1561,11 @@ bool RDNA4Compute::vmBootSelfTest() {
 						e4Wedged = true;
 				}
 				gcFaultClear();
-				(void)vmInvalidate(vmid, "E4 clean");
+				if (!vmInvalidate(vmid, "E4 clean")) {
+					invalidationFailed = true;
+					abandon = true;
+					RLOG("vm: E4 cleanup invalidate failed; remaining diagnostics abandoned");
+				}
 			}
 
 			/* The queue tests: control (nothing changed), then one change each. */
@@ -1683,6 +1704,8 @@ bool RDNA4Compute::vmBootSelfTest() {
 				slot++;
 				ran[v] = true;
 				passed[v] = attempt(tag, false);
+				if (invalidationFailed)
+					abandon = true;
 				RLOG("vm: variant:%s -> %s (fault status 0x%08x)", tag, passed[v] ? "PASS" : "fail",
 				     rdGc(GcL2FaultStatusLo));
 				if (!hqdStop()) {
@@ -1711,7 +1734,10 @@ bool RDNA4Compute::vmBootSelfTest() {
 					(void)gcHubFlush();
 				} else if (v == kV) {
 					wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + curVmid - 1 }, 0);
-					(void)vmInvalidate(curVmid, "variant V restore");
+					if (!vmInvalidate(curVmid, "variant V restore")) {
+						invalidationFailed = true;
+						abandon = true;
+					}
 					curVmid = vmid;
 					c.vmid = vmid;
 				} else if (v == kC || v == kD || v == kE || v == kG || v == kT) {
@@ -1723,7 +1749,11 @@ bool RDNA4Compute::vmBootSelfTest() {
 						RLOG("vm: variant: table restore failed");
 				}
 				gcFaultClear();
-				(void)vmInvalidate(vmid, "variant restore");
+				if (!vmInvalidate(vmid, "variant restore")) {
+					invalidationFailed = true;
+					abandon = true;
+					RLOG("vm: variant restore invalidate failed; remaining diagnostics abandoned");
+				}
 			}
 			if (diag) {
 				RLOG("vm: variants (ran/PASS): control %d/%d, o %d/%d, V %d/%d, a %d/%d, b %d/%d, c %d/%d, E2 %d/%d, d %d/%d, "
@@ -1785,16 +1815,36 @@ bool RDNA4Compute::vmBootSelfTest() {
 			RLOG("vm: boot HQD dequeue timed out (ACTIVE 0x%08x)", rdGc(CpHqdActive));
 		grbmSelect(0, 0, 0, 0);
 	}
-	bool flushed = true;
+	bool flushed = true, contextDisabled = false;
 	if (context) {
+		trail("vm: context disable");
+		const Reg contextReg { 0, GcCtx1Cntl.dword + vmid - 1 };
+		wr(IpDiscovery::HwGc, contextReg, 0);
+		contextDisabled = rdGc(contextReg) == 0;
 		trail("vm: invalidate");
 		flushed = vmInvalidate(vmid, "boot self-test");
+		if (!contextDisabled)
+			RLOG("vm: boot context disable readback failed (VMID %u)", vmid);
 		if (!flushed)
 			RLOG("vm: boot invalidation failed (VMID %u)", vmid);
-		wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + vmid - 1 }, 0);
+	} else {
+		/* vmContextInit may have failed after partially programming the context.
+		 * Explicitly disable/read back before allowing its table backing to recycle. */
+		const Reg contextReg { 0, GcCtx1Cntl.dword + vmid - 1 };
+		wr(IpDiscovery::HwGc, contextReg, 0);
+		contextDisabled = rdGc(contextReg) == 0;
+		flushed = contextDisabled && vmInvalidate(vmid, "failed boot context cleanup");
 	}
 	IOFree(c.tableShadow, kVmTableBytes);
-	devHeap.free(table);
+	if (!contextDisabled || !flushed || !inactive) {
+		vmidUsed[vmid] = true;
+		if (!inactive)
+			queueUsed[pipe][queue] = true;
+		RLOG("vm: boot self-test retained VRAM page table; VMID %u%s reserved until GPU reset",
+		     vmid, inactive ? "" : " and queue");
+	} else {
+		devHeap.free(table);
+	}
 	if (context && !clean) {
 		gcFaultClear();
 		scrubFaultPage();   // D15: a faulting write may have left data there
