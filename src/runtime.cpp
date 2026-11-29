@@ -3624,7 +3624,7 @@ void RDNA4Compute::gfxClientRetire(RtClient &c) {
 RDNA4Compute::RtClient *RDNA4Compute::gfxOldestPending() {
 	uint32_t orders[kClientSlots] {};
 	for (uint32_t i = 0; i < kClientSlots; i++)
-		if (clients[i].gfxOutstanding)
+		if (clients[i].active && clients[i].gfxOutstanding)
 			orders[i] = clients[i].gfxOrders[0];
 	const int slot = RDNA4::oldestPendingIndex(orders, kClientSlots);
 	return slot >= 0 ? &clients[slot] : nullptr;
