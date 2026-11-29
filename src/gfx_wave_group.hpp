@@ -9,4 +9,14 @@ constexpr bool sameWaveGroup(unsigned long long leftPc, unsigned int leftVmid,
 	return leftPc == rightPc && leftVmid == rightVmid;
 }
 
+// Count active shader waves by VMID independently of the bounded PC-group list.
+// The summary remains useful even when more distinct PC/VMID groups exist than
+// the detailed diagnostic table can retain.
+constexpr bool addWaveVmidCount(unsigned int (&counts)[16], unsigned int vmid) noexcept {
+	if (vmid >= 16 || counts[vmid] == ~0u)
+		return false;
+	++counts[vmid];
+	return true;
+}
+
 } // namespace RDNA4
