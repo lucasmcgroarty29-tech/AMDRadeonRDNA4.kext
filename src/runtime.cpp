@@ -2052,7 +2052,10 @@ void RDNA4Compute::faultPageToSystem() {
 	wr(IpDiscovery::HwGc, GcL2FaultDefaultLo, static_cast<uint32_t>(faultPageBus >> 12));
 	wr(IpDiscovery::HwGc, GcL2FaultDefaultHi, static_cast<uint32_t>(faultPageBus >> 44));
 	wr(IpDiscovery::HwGc, GcL2Cntl, before | kL2DefaultPageToSys);
-	(void)gcHubFlush();
+	if (!gcHubFlush()) {
+		RLOG("fault default page: configuration written but GC hub flush was not acknowledged; backing remains allocated");
+		return;
+	}
 	RLOG("fault default page: a page of system memory at bus 0x%llx, GCVM_L2_CNTL 0x%08x -> 0x%08x (as amdgpu's dummy page)",
 	     faultPageBus, before, rdGc(GcL2Cntl));
 }
@@ -4634,7 +4637,7 @@ void RDNA4Compute::rtRelease(const void *owner) {
 		if (c->sp) {
 			/* Sparse chunks are reusable only after the owning VMID translations were retired. */
 			sparseTeardown(*c, true, ownedVmidsReleased);
-			RLOG("client slot %d (PASID %u) closed: page tables freed (%u shadow pages still wired in all)",
+			RLOG("client slot %d (PASID %u) closed: sparse shadow released; VRAM chunks require confirmed clear and VMID retirement (%u shadow pages still wired in all)",
 			     static_cast<int>(c - clients), c->pasid, sparseShadowPages);
 			*c = RtClient {};
 			return;
