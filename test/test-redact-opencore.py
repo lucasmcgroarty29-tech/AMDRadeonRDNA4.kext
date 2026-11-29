@@ -75,12 +75,23 @@ def main() -> None:
         assert cleaned["Kernel"] == sample["Kernel"]
         assert plistlib.loads(source.read_bytes()) == sample
 
-        # An existing hard link must be rejected even with --force.
+        # The source path itself must never be accepted as an output.
+        same_path = run(str(source), "-o", str(source), "--force")
+        assert same_path.returncode != 0
+        assert plistlib.loads(source.read_bytes()) == sample
+
+        # Existing hard-link and symlink aliases must be rejected even with --force.
         alias = directory / "same-config.plist"
         os.link(source, alias)
         hardlink = run(str(source), "-o", str(alias), "--force")
         assert hardlink.returncode != 0
         assert plistlib.loads(alias.read_bytes()) == sample
+
+        symlink_alias = directory / "symlink-config.plist"
+        symlink_alias.symlink_to(source)
+        symlink = run(str(source), "-o", str(symlink_alias), "--force")
+        assert symlink.returncode != 0
+        assert plistlib.loads(source.read_bytes()) == sample
 
         # --force must still work for a separate, existing destination.
         output.write_text("old output", encoding="utf-8")
