@@ -9,12 +9,21 @@ constexpr bool gfxOrderBefore(unsigned int candidate, unsigned int current) noex
 	       static_cast<unsigned int>(current - candidate) < 0x80000000u;
 }
 
+// A fixed-VMID reset is safe only when the target has no outstanding compute IBs,
+// the compute runtime is not globally wedged, and its shared compute queue is healthy.
+// vmShared=2 uses per-job VMIDs and is always excluded below.
+constexpr bool gfxVmidResetSafe(unsigned int vmShared, bool runtimeWedged,
+                                bool computeOutstanding, bool sharedQueueWedged) noexcept {
+	return vmShared != 2 && !runtimeWedged && !computeOutstanding && !sharedQueueWedged;
+}
+
 // A pooled client can acquire a different VMID for each job, so its current c.vmid
 // does not identify an older queued IB. In that mode, return 0 to disable speculative
-// reset and preserve the conservative wedge path.
+// reset and preserve the conservative wedge path. Also return 0 whenever the target's
+// compute queue state is not known to be idle.
 constexpr unsigned int gfxResetCandidateVmid(unsigned int vmShared, unsigned int waitingVmid,
-                                             unsigned int oldestVmid, bool hasOldest) noexcept {
-	if (vmShared == 2)
+                                             unsigned int oldestVmid, bool hasOldest, bool safe) noexcept {
+	if (vmShared == 2 || !safe)
 		return 0;
 	return hasOldest ? oldestVmid : waitingVmid;
 }
