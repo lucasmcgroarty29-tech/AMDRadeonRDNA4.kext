@@ -351,11 +351,14 @@ $(HOST)/test-gfx12tricol: test/test-gfx12tricol.c $(TRI_HDRS)
 $(HOST)/test-w12k-pm4: test/test-w12k-pm4.cpp src/pm4.cpp src/pm4.hpp
 	@mkdir -p $(HOST)
 	$(CXX) -std=c++17 -Wall -Wextra -Isrc test/test-w12k-pm4.cpp src/pm4.cpp -o $@
+$(HOST)/test-gfx-wave-group: test/test-gfx-wave-group.cpp src/gfx_wave_group.hpp
+	@mkdir -p $(HOST)
+	$(CXX) -std=c++17 -Wall -Wextra -Werror -pedantic -Isrc test/test-gfx-wave-group.cpp -o $@
 
 check-isa:
 	bash test/check-isa.sh
 
-test: $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) $(DSC_TEST) $(HOST)/test-gfx12tri $(HOST)/test-gfx12tricol $(HOST)/test-w12k-pm4
+test: $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) $(DSC_TEST) $(HOST)/test-gfx12tri $(HOST)/test-gfx12tricol $(HOST)/test-w12k-pm4 $(HOST)/test-gfx-wave-group
 	@if [ -f $(ROM) ]; then echo "$(ATOMDUMP) $(ROM)"; $(ATOMDUMP) $(ROM); else echo "$(ATOMDUMP)   (no $(ROM))"; $(ATOMDUMP); fi
 	$(PVSTREAM_TEST)
 	$(PVDRAW_TEST)
@@ -365,6 +368,7 @@ test: $(ATOMDUMP) $(PVSTREAM_TEST) $(PVDRAW_TEST) $(FSR1_TEST) $(DMUBLOAD_TEST) 
 	$(HOST)/test-gfx12tri
 	$(HOST)/test-gfx12tricol
 	$(HOST)/test-w12k-pm4
+	$(HOST)/test-gfx-wave-group
 	sh test/test-efi.sh
 	bash test/check-isa.sh
 
