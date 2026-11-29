@@ -3804,6 +3804,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 	}
 
 	bool back = false;
+	bool resetAttempted = false;
 	uint32_t resetMask = 0;
 
 	// Wave capture and fault sampling take several milliseconds. Refresh both
@@ -3846,6 +3847,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 		}
 		const uint32_t targetVmid = resetVmid;
 		const uint32_t index = rdGc(GrbmGfxIndex);
+		resetAttempted = true;
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, 1u << 31);       // all shader engines, as amdgpu writes it
 		wr(IpDiscovery::HwGc, CpVmidReset, 1u << targetVmid);
 		resetMask |= 1u << targetVmid;
@@ -3897,7 +3899,9 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 		gcFaultClear();
 
 	if (back) {
-		if (gfxWedged)
+		if (!resetAttempted)
+			RLOG("gfx: %s: waiter VMID %u fence completed during diagnostics; no VMID reset was needed", why, waitingVmid);
+		else if (gfxWedged)
 			RLOG("gfx: %s: waiter VMID %u fence completed after VMID reset(s), but the graphics ring remains wedged", why, waitingVmid);
 		else
 			RLOG("gfx: %s: waiter VMID %u fence completed after VMID reset(s); the graphics ring remains available", why, waitingVmid);
