@@ -1256,7 +1256,7 @@ private:
 	uint32_t gfxSubmitOrder { 0 };                      // monotonic order assigned to each client IB; zero is reserved
 	IOReturn gfxClientReady() const;                       // kIOReturnSuccess when a client may use the ring now
 	void     gfxClientRetire(RtClient &client);
-	RtClient *gfxOldestPending();                       // head-of-line client IB across the serialised gfx ring
+	RtClient *gfxOldestPending();                       // oldest unretired client-IB candidate from per-client submission order
 	IOReturn gfxClientEmit(RtClient &client, uint64_t ibVa, uint32_t dwords, uint32_t &fence);
 	bool     gfxClientWait(RtClient &client, uint32_t fence, uint32_t timeoutMs, uint64_t &ns, const char *why, bool pause = false,
 	                       uint32_t firstPoll = 0);   // firstPoll: the busy polls already made (rtWaitGfxFence's, unlocked)
