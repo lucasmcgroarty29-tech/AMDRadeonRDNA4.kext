@@ -3689,7 +3689,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 				if (!meVmidWaves[me][vmid])
 					continue;
 				const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
-				const int slot = vmid ? vmClientSlotByPasid(pasid) : -1;
+				const int slot = vmid ? vmClientSlotForVmid(vmid, pasid) : -1;
 				RLOG("gfx: %s: wave ME/VMID summary: ME %u VMID %u has %u active waves, %s waiter VMID %u, PASID %u, client slot %d, pid %d (%s)",
 				     why, me, vmid, meVmidWaves[me][vmid], vmid == waitingVmid ? "matches" : "differs from", waitingVmid, pasid, slot,
 				     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
@@ -3702,7 +3702,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 			if (!total && vmid != waitingVmid)
 				continue;
 			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
-			const int slot = vmid ? vmClientSlotByPasid(pasid) : -1;
+			const int slot = vmid ? vmClientSlotForVmid(vmid, pasid) : -1;
 			RLOG("gfx: %s: wave VMID total: VMID %u has %u active waves across all MEs, %s waiting VMID %u, PASID %u, client slot %d, pid %d (%s)",
 			     why, vmid, total, vmid == waitingVmid ? "matches" : "differs from", waitingVmid, pasid, slot,
 			     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
@@ -3710,7 +3710,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 		for (uint32_t k = 0; k < used; k++) {
 			const uint32_t vmid = kinds[k].hw2 >> 24 & 0xf;
 			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;   // IH_VMID_n_LUT: the client this VMID is bound to
-			const int slot = vmClientSlotByPasid(pasid);
+			const int slot = vmClientSlotForVmid(vmid, pasid);
 			RLOG("gfx: %s: wave pc 0x%llx x%u: status 0x%08x state 0x%08x excp 0x%08x exec 0x%08x, ME %u pipe %u VMID %u = PASID %u, client slot %d, pid %d (%s)",
 			     why, kinds[k].pc, kinds[k].count, kinds[k].status, kinds[k].state, kinds[k].excp, kinds[k].exec, kinds[k].hw2 >> 8 & 3,
 			     kinds[k].hw2 >> 4 & 3, vmid, pasid, slot, slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
@@ -3751,7 +3751,7 @@ void RDNA4Compute::dumpWave(const char *why, uint64_t pc, uint32_t at, uint32_t 
 
 	const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
 	const uint64_t from = (pc & ~3ull) - 0x80;
-	if (!clientRead(vmClientSlotByPasid(pasid), from, r, kCodeDwords * 4)) {
+	if (!clientRead(vmClientSlotForVmid(vmid, pasid), from, r, kCodeDwords * 4)) {
 		RLOG("gfx: %s: the code at 0x%llx is in no buffer of the client's that can be read", why, from);
 		return;
 	}

@@ -393,12 +393,12 @@ void RDNA4Compute::vmReleaseVmids(RtClient &c) {
 	c.vmid = 0;
 }
 
-int RDNA4Compute::vmClientSlotByPasid(uint32_t pasid) const {
-	if (!pasid || vmShared != 2)
-		return -1;
-	for (uint32_t i = 0; i < kClientSlots; i++)
-		if (clients[i].active && clients[i].pasid == pasid)
+int RDNA4Compute::vmClientSlotForVmid(uint32_t vmid, uint32_t pasid) const {
+	for (uint32_t i = 0; i < clientCap(); i++) {
+		const RtClient &c = clients[i];
+		if (RDNA4::waveClientMatches(vmShared == 2, c.active, c.vmid, c.pasid, vmid, pasid))
 			return static_cast<int>(i);
+	}
 	return -1;
 }
 

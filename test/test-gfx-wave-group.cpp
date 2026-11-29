@@ -67,6 +67,15 @@ int main() {
 	assert(RDNA4::waveVmidTotal(counts, 10) == 1);
 	assert(RDNA4::waveVmidTotal(counts, 9) == 0);
 	assert(RDNA4::waveVmidTotal(counts, 16) == 0);
+
+	// Modes 0/1 bind a VMID to a client; mode 2 follows the current PASID LUT.
+	static_assert(RDNA4::waveClientMatches(false, true, 8, 0, 8, 0));
+	static_assert(!RDNA4::waveClientMatches(false, true, 8, 0, 9, 0));
+	static_assert(RDNA4::waveClientMatches(true, true, 0, 19, 12, 19));
+	static_assert(!RDNA4::waveClientMatches(true, true, 12, 19, 12, 20));
+	static_assert(!RDNA4::waveClientMatches(true, true, 12, 0, 12, 0));
+	static_assert(!RDNA4::waveClientMatches(false, false, 8, 0, 8, 0));
+	static_assert(!RDNA4::waveClientMatches(false, true, 8, 0, 0, 0));
 	std::puts("gfx wave grouping: PC/VMID/ME/pipe groups and per-VMID totals pass");
 	return 0;
 }

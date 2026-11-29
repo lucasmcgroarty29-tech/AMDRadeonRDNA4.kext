@@ -32,4 +32,14 @@ constexpr unsigned int waveVmidTotal(const unsigned int (&counts)[4][16], unsign
 	return total;
 }
 
+// Fixed-VMID modes identify a client by its lifetime VMID. The pooled mode
+// identifies it by the current IH PASID mapping, because a VMID can be rebound.
+constexpr bool waveClientMatches(bool usePasid, bool active,
+                                 unsigned int clientVmid, unsigned int clientPasid,
+                                 unsigned int waveVmid, unsigned int wavePasid) noexcept {
+	if (!active || !waveVmid)
+		return false;
+	return usePasid ? (wavePasid != 0 && clientPasid == wavePasid) : (clientVmid == waveVmid);
+}
+
 } // namespace RDNA4

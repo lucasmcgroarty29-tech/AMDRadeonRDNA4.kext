@@ -1173,7 +1173,7 @@ private:
 	Vmid::Pool vmPool;
 	static uint32_t requestedVmShared();
 	bool sharedFenceReached(uint32_t domain, uint32_t seq);
-	int vmClientSlotByPasid(uint32_t pasid) const;     // rdna4-vmshared=2: which client a fault vector's PASID names (-1: none); a racy read, for logs only
+	int vmClientSlotForVmid(uint32_t vmid, uint32_t pasid) const; // fixed VMID in modes 0/1; current IH PASID mapping in mode 2 (logs only)
 	static bool poolFenceReached(void *context, uint32_t domain, uint32_t seq);
 	bool sharedReserve(uint32_t k, uint32_t dwords);
 	void sharedCommit(uint32_t k, uint32_t seq, uint32_t dwords);
