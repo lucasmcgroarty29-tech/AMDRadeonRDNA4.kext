@@ -3637,7 +3637,7 @@ void RDNA4Compute::gfxClientReset() {
 
 // The valid waves of every shader array by program counter, three times 1 ms apart: a PC that stays is where a hung shader stands. Read
 // through SQ_IND without halting them (registers of gc_12_0_0: STATUS.VALID [16], HW_ID2 ME [9:8], PIPE [5:4], VM_ID [27:24]).
-void RDNA4Compute::gfxLogWaves(const char *why) {
+void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 	enum : uint32_t { kStatus = 0x102, kStatePriv = 0x104, kExcpPriv = 0x111, kHwId2 = 0x118, kPcLo = 0x140, kPcHi = 0x141, kExecLo = 0x27e, kKinds = 12 };
 	struct Kind { uint64_t pc; uint32_t count, status, state, excp, hw2, exec, at; };   // at: the first wave's GRBM_GFX_INDEX << 5 | wave
 	const uint32_t index = rdGc(GrbmGfxIndex);
@@ -3647,6 +3647,7 @@ void RDNA4Compute::gfxLogWaves(const char *why) {
 	};
 	for (uint32_t pass = 0; pass < 3; pass++) {
 		Kind kinds[kKinds] {};
+		uint32_t vmidWaves[16] {};
 		uint32_t valid = 0, used = 0;
 		for (uint32_t se = 0; se < 4; se++)
 			for (uint32_t sa = 0; sa < 2; sa++)
@@ -3660,6 +3661,7 @@ void RDNA4Compute::gfxLogWaves(const char *why) {
 						const uint64_t pc = sq(wave, kPcLo) | static_cast<uint64_t>(sq(wave, kPcHi)) << 32;
 						const uint32_t hw2 = sq(wave, kHwId2);
 						const uint32_t vmid = hw2 >> 24 & 0xf;
+						RDNA4::addWaveVmidCount(vmidWaves, vmid);
 						uint32_t k = 0;
 						while (k < used && !RDNA4::sameWaveGroup(kinds[k].pc, kinds[k].hw2 >> 24 & 0xf, pc, vmid))
 							k++;
@@ -3672,6 +3674,18 @@ void RDNA4Compute::gfxLogWaves(const char *why) {
 				}
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
 		RLOG("gfx: %s: waves, pass %u: %u valid at %u PC/VMID groups", why, pass, valid, used);
+		// The timed-out waiter is not necessarily the VMID owning the waves that
+		// stopped the ring. Report all VMIDs, but keep recovery scoped to the
+		// waiter until there is stronger evidence for choosing a different owner.
+		for (uint32_t vmid = 0; vmid < 16; vmid++) {
+			if (!vmidWaves[vmid])
+				continue;
+			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
+			const int slot = vmid ? vmClientSlotByPasid(pasid) : -1;
+			RLOG("gfx: %s: wave VMID summary: VMID %u has %u active waves, %s waiter VMID %u, PASID %u, client slot %d, pid %d (%s)",
+			     why, vmid, vmidWaves[vmid], vmid == waitingVmid ? "matches" : "differs from", waitingVmid, pasid, slot,
+			     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
+		}
 		for (uint32_t k = 0; k < used; k++) {
 			const uint32_t vmid = kinds[k].hw2 >> 24 & 0xf;
 			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;   // IH_VMID_n_LUT: the client this VMID is bound to
@@ -3774,7 +3788,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 	RLOG("gfx: %s: work in address space %u did not finish (fence %u of %u): hub fault 0x%08x at 0x%llx, GRBM 0x%08x, CP_STAT 0x%08x; "
 	     "the CP in the IB at 0x%08x%08x (%u dwords, %u left, offset 0x%x)", why, vmid, *fenceWord, fence, rdGc(GcL2FaultStatusLo), gcFaultVa(),
 	     rdGc(GrbmStatus), rdGc(CpStat), rdGc(CpIb1BaseHi), rdGc(CpIb1BaseLo), rdGc(CpIb1CmdBufsz), rdGc(CpIb1Bufsz), rdGc(CpIb1Offset));
-	gfxLogWaves(why);
+	gfxLogWaves(why, vmid);
 
 	// The status keeps the first fault until it is cleared, and the CP's read of VA 0 since the bring-up (gfxFaultMark) holds it: cleared
 	// and read again a moment later, it shows what the hung work retries now, if it waits on a fault.
