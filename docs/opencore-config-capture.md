@@ -4,11 +4,11 @@ The active `EFI/OC/config.plist` is useful for diagnosing early PCI and ACPI boo
 
 ## Windows
 
-1. Copy `EFI/OC/config.plist` from the EFI USB into a normal folder, for example `C:\\Users\\YourName\\Documents\\opencore-review\\config.plist`. Do not edit the live EFI.
+1. Copy `EFI/OC/config.plist` from the EFI USB into a normal folder, for example `C:\Users\YourName\Documents\opencore-review\config.plist`. Do not edit the live EFI.
 2. Open PowerShell in the repository folder (or download the script) and run it against the copied file:
 
    ```powershell
-   py -3 tools/rig/redact-opencore.py "C:\\Users\\YourName\\Documents\\opencore-review\\config.plist"
+   py -3 tools/rig/redact-opencore.py "C:\Users\YourName\Documents\opencore-review\config.plist"
    ```
 
 3. The script creates `config.redacted.plist` beside that copied file. It never writes to the original EFI config.
@@ -28,7 +28,7 @@ The redactor changes `PlatformInfo.Generic.SystemSerialNumber`, `MLB`, `SystemUU
 After making a redacted copy, generate a compact report of the settings most relevant to an early boot stall:
 
 ```powershell
-py -3 tools/rig/inspect-opencore.py "C:\\Users\\YourName\\Documents\\opencore-review\\config.redacted.plist" > opencore-audit.txt
+py -3 tools/rig/inspect-opencore.py "C:\Users\YourName\Documents\opencore-review\config.redacted.plist" > opencore-audit.txt
 ```
 
 The report includes boot arguments, ACPI entries, kernel patch metadata and byte patterns, enabled kext entries, kernel quirks, selected UEFI settings, and device-property names. It deliberately omits SMBIOS serial, MLB, board serial, chassis serial, UUID and ROM values.
