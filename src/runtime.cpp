@@ -22,6 +22,7 @@
 #include "compute.hpp"
 #include "flip.hpp"
 #include "klog.hpp"
+#include "gfx_wave_group.hpp"
 #include "userclient.hpp"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -3657,18 +3658,20 @@ void RDNA4Compute::gfxLogWaves(const char *why) {
 							continue;
 						valid++;
 						const uint64_t pc = sq(wave, kPcLo) | static_cast<uint64_t>(sq(wave, kPcHi)) << 32;
+						const uint32_t hw2 = sq(wave, kHwId2);
+						const uint32_t vmid = hw2 >> 24 & 0xf;
 						uint32_t k = 0;
-						while (k < used && kinds[k].pc != pc)
+						while (k < used && !RDNA4::sameWaveGroup(kinds[k].pc, kinds[k].hw2 >> 24 & 0xf, pc, vmid))
 							k++;
 						if (k == used && used < kKinds)
-							kinds[used++] = { pc, 0, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), sq(wave, kHwId2), sq(wave, kExecLo),
+							kinds[used++] = { pc, 0, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), hw2, sq(wave, kExecLo),
 							                  (instance | sa << 8 | se << 16) << 5 | wave };
 						if (k < used)
 							kinds[k].count++;
 					}
 				}
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
-		RLOG("gfx: %s: waves, pass %u: %u valid at %u program counters", why, pass, valid, used);
+		RLOG("gfx: %s: waves, pass %u: %u valid at %u PC/VMID groups", why, pass, valid, used);
 		for (uint32_t k = 0; k < used; k++) {
 			const uint32_t vmid = kinds[k].hw2 >> 24 & 0xf;
 			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;   // IH_VMID_n_LUT: the client this VMID is bound to
