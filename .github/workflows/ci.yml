@@ -56,6 +56,9 @@ jobs:
           python3 test/test-redact-opencore.py
           python3 test/test-inspect-opencore.py
 
+      - name: Encoder GOP state regression test
+        run: sh test/test-encoder-sequence.sh
+
       - name: Native Metal bundle and mtlprobe
         run: |
           sh tools/metal/native/build.sh
