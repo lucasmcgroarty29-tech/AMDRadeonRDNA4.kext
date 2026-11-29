@@ -13,6 +13,9 @@ writes <output-dir>/src/ioaccel.hpp (the declarations), <output-dir>/src/ioaccel
 <output-dir>/src/ioaccel_symbols.inc (the names, in table order) and <output-dir>/src/ioaccel_slots.inc (the vtable slot each
 virtual thunk's function must be in). The default output directory is the repository root. The KDK's slots must match the
 running macOS's: rdna4accel.cpp checks the known ones before using them.
+
+The command-line safeguards can be checked without a KDK:
+    python3 test/test-accelgen-cli.py
 """
 import argparse, os, re, struct, subprocess, sys
 
