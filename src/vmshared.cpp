@@ -303,10 +303,15 @@ uint32_t RDNA4Compute::vmAcquire(RtClient &c) {
 		c.vmid = g.vmid;
 		if (!vmContextInit(c)) {
 			SLOG("VMID %u: context programming for client slot %d failed; quarantining it", g.vmid, static_cast<int>(&c - clients));
-			wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + g.vmid - 1 }, 0);
+			const Reg context { 0, GcCtx1Cntl.dword + g.vmid - 1 };
+			wr(IpDiscovery::HwGc, context, 0);
 			wr(IpDiscovery::HwOsssys, Reg { 0, g.vmid }, 0);
-			(void)vmInvalidate(g.vmid, "vmpool context-init failure");
+			const bool contextDisabled = rdGc(context) == 0;
+			const bool invalidated = contextDisabled && vmInvalidate(g.vmid, "vmpool context-init failure");
 			vmPool.quarantine(g.vmid);
+			if (!contextDisabled || !invalidated)
+				SLOG("VMID %u: failed context-init teardown not acknowledged (context %s, invalidate %s); pinned until reset",
+				     g.vmid, contextDisabled ? "disabled" : "UNKNOWN", invalidated ? "acked" : "FAILED");
 			c.vmid = 0;
 			return 0;
 		}
