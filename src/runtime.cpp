@@ -3804,8 +3804,15 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 	if (faultVmid == vmid || !faultVmid)
 		gcFaultClear();
 
-	if (back)
-		RLOG("gfx: %s: the client's work is ended; the graphics ring is back and stays in service", why);
+	if (back) {
+		// A later queued client's fence can complete even after an earlier timeout
+		// wedged the ring. That retires this client's work, but does not unhalt the
+		// CP or clear gfxWedged; only the next ring bring-up does that.
+		if (gfxWedged)
+			RLOG("gfx: %s: this client's fence completed after VMID reset, but the graphics ring remains wedged; submissions are still refused", why);
+		else
+			RLOG("gfx: %s: this client's fence completed after VMID reset; the graphics ring remains available", why);
+	}
 	return back;
 }
 
