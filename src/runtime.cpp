@@ -4052,7 +4052,7 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	RtClient *head = gfxOldestPending();
 	RtClient *target = head ? head : &c;
 	const bool sharedQueueUnavailable = target->shared &&
-		(target->sq >= kSharedQueues || sharedQ[target->sq].wedged);
+		(target->sq >= kSharedQueues || !sharedQ[target->sq].up || sharedQ[target->sq].wedged);
 	const bool resetSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, target->ibOutstanding != 0, sharedQueueUnavailable);
 	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, target->vmid, true, resetSafe);
 	if (!resetSafe) {
