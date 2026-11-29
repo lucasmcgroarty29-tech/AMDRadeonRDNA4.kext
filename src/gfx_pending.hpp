@@ -2,6 +2,8 @@
 
 namespace RDNA4 {
 
+static_assert(sizeof(unsigned int) == 4, "gfx submission order requires a 32-bit unsigned int");
+
 // Compare non-zero 32-bit submission orders modulo wrap. The gfx ring can have at
 // most 128 unretired entries, so the active window is far below half the sequence space.
 constexpr bool gfxOrderBefore(unsigned int candidate, unsigned int current) noexcept {
@@ -10,7 +12,7 @@ constexpr bool gfxOrderBefore(unsigned int candidate, unsigned int current) noex
 }
 
 // A fixed-VMID reset is safe only when the target has no outstanding compute IBs,
-// the compute runtime is not globally wedged, and its shared compute queue is healthy.
+// the compute runtime is not globally wedged, and its shared compute queue is up and not wedged.
 // vmShared=2 uses per-job VMIDs and is always excluded below.
 constexpr bool gfxVmidResetSafe(unsigned int vmShared, bool runtimeWedged,
                                 bool computeOutstanding, bool sharedQueueUnavailable) noexcept {
