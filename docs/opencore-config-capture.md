@@ -22,3 +22,13 @@ The redactor changes `PlatformInfo.Generic.SystemSerialNumber`, `MLB`, `SystemUU
 - Do not share the unredacted config, EFI folder, or any file containing your real SMBIOS identity.
 - Redaction is deliberately narrow. Check the output for any other personal information before sharing.
 - A redacted config is for static review, not for booting. Keep using your original config on the machine.
+
+## Regression check
+
+Run the redactor's standalone regression test from the repository root:
+
+```powershell
+py -3 test/test-redact-opencore.py
+```
+
+The test uses a temporary plist and does not read or modify the active EFI.
