@@ -3831,7 +3831,8 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 			if (!back) {
 				RtClient *head = gfxOldestPending();
 				if (head && head->vmid >= 1 && head->vmid <= 15 && head->vmid != resetVmid) {
-					const bool nextSharedWedged = head->shared && head->sq < kSharedQueues && sharedQ[head->sq].wedged;
+					const bool nextSharedWedged = head->shared &&
+						(head->sq >= kSharedQueues || sharedQ[head->sq].wedged);
 					const bool nextSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, nextSharedWedged);
 					const uint32_t nextVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, nextSafe);
 					if (nextVmid) {
@@ -4005,7 +4006,8 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	const uint32_t newest = c.gfxOutstanding ? c.gfxFences[c.gfxOutstanding - 1] : fence;
 	RtClient *head = gfxOldestPending();
 	RtClient *target = head ? head : &c;
-	const bool sharedQueueWedged = target->shared && target->sq < kSharedQueues && sharedQ[target->sq].wedged;
+	const bool sharedQueueWedged = target->shared &&
+		(target->sq >= kSharedQueues || sharedQ[target->sq].wedged);
 	const bool resetSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, target->ibOutstanding != 0, sharedQueueWedged);
 	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, target->vmid, true, resetSafe);
 	if (!resetSafe) {
