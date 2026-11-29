@@ -27,7 +27,8 @@ constexpr unsigned int gfxResetCandidateVmid(unsigned int vmShared, unsigned int
                                              unsigned int oldestVmid, bool hasOldest, bool safe) noexcept {
 	if (vmShared == 2 || !safe)
 		return 0;
-	return hasOldest ? oldestVmid : waitingVmid;
+	const unsigned int candidate = hasOldest ? oldestVmid : waitingVmid;
+	return candidate >= 1 && candidate <= 15 ? candidate : 0;
 }
 
 // Return the client slot with the oldest non-zero per-client head order, or -1
