@@ -3805,9 +3805,45 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 
 	bool back = false;
 	uint32_t resetMask = 0;
+
+	// Wave capture and fault sampling take several milliseconds. Refresh both
+	// fence lists and reselect the true ring head immediately before any reset.
+	for (RtClient &client : clients) {
+		gfxClientRetire(client);
+		retireIbFences(client);
+	}
+	back = fenceReached(*fenceWord, fence);
+	if (!back) {
+		RtClient *head = gfxOldestPending();
+		if (!head) {
+			RLOG("gfx: %s: waiter VMID %u fence %u remains pending but no client ring head can be identified; refusing VMID reset",
+			     why, waitingVmid, fence);
+			return false;
+		}
+		const bool headSharedWedged = head->shared &&
+			(head->sq >= kSharedQueues || sharedQ[head->sq].wedged);
+		const bool headSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, headSharedWedged);
+		const uint32_t refreshedVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, headSafe);
+		if (!refreshedVmid) {
+			RLOG("gfx: %s: ring head moved or its compute state is unsafe (VMID %u, compute outstanding %u, runtime wedged %u, shared queue wedged %u); refusing VMID reset",
+			     why, head->vmid, head->ibOutstanding, rtWedged, headSharedWedged);
+			return false;
+		}
+		if (refreshedVmid != resetVmid)
+			RLOG("gfx: %s: ring head changed during diagnostics; recovery target refreshed from VMID %u to VMID %u",
+			     why, resetVmid, refreshedVmid);
+		resetVmid = refreshedVmid;
+	}
+
 	for (uint32_t attempt = 1; attempt <= 2 && !back; attempt++) {
 		if (resetVmid < 1 || resetVmid > 15)
 			break;
+		// The work may have completed since the previous sample; never reset
+		// an address space after the fence we care about has arrived.
+		if (fenceReached(*fenceWord, fence)) {
+			back = true;
+			break;
+		}
 		const uint32_t targetVmid = resetVmid;
 		const uint32_t index = rdGc(GrbmGfxIndex);
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, 1u << 31);       // all shader engines, as amdgpu writes it
@@ -3830,20 +3866,24 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 			back = fenceReached(*fenceWord, fence);
 			if (!back) {
 				RtClient *head = gfxOldestPending();
-				if (head && head->vmid >= 1 && head->vmid <= 15 && head->vmid != resetVmid) {
+				if (head) {
 					const bool nextSharedWedged = head->shared &&
 						(head->sq >= kSharedQueues || sharedQ[head->sq].wedged);
 					const bool nextSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, nextSharedWedged);
 					const uint32_t nextVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, nextSafe);
 					if (nextVmid) {
+						if (nextVmid != resetVmid)
+							RLOG("gfx: %s: ring head advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
+							     why, head->pid, nextVmid);
 						resetVmid = nextVmid;
-						RLOG("gfx: %s: ring head advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
-						     why, head->pid, resetVmid);
 					} else {
 						resetVmid = 0;
 						RLOG("gfx: %s: next ring head VMID %u has compute work or an unhealthy compute queue; no second VMID reset",
 						     why, head->vmid);
 					}
+				} else {
+					resetVmid = 0;
+					RLOG("gfx: %s: no next ring head after first reset; no second VMID reset", why);
 				}
 			}
 		}
