@@ -13,8 +13,8 @@ constexpr bool gfxOrderBefore(unsigned int candidate, unsigned int current) noex
 // the compute runtime is not globally wedged, and its shared compute queue is healthy.
 // vmShared=2 uses per-job VMIDs and is always excluded below.
 constexpr bool gfxVmidResetSafe(unsigned int vmShared, bool runtimeWedged,
-                                bool computeOutstanding, bool sharedQueueWedged) noexcept {
-	return vmShared != 2 && !runtimeWedged && !computeOutstanding && !sharedQueueWedged;
+                                bool computeOutstanding, bool sharedQueueUnavailable) noexcept {
+	return vmShared != 2 && !runtimeWedged && !computeOutstanding && !sharedQueueUnavailable;
 }
 
 // A pooled client can acquire a different VMID for each job, so its current c.vmid
