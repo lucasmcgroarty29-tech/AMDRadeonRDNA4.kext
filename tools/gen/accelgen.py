@@ -200,12 +200,13 @@ def main():
     ap.add_argument('--output-dir', default=ROOT,
                     help='directory for generated files (default: repository root; use a temporary directory to review first)')
     a = ap.parse_args()
-    if not os.path.isdir(a.kdk):
-        sys.exit('accelgen: KDK directory does not exist: %s' % a.kdk)
-    ext = os.path.join(a.kdk, 'System/Library/Extensions')
+    kdk = os.path.abspath(os.path.expanduser(a.kdk))
+    if not os.path.isdir(kdk):
+        sys.exit('accelgen: KDK directory does not exist: %s' % kdk)
+    ext = os.path.join(kdk, 'System/Library/Extensions')
     if not os.path.isdir(ext):
         sys.exit('accelgen: KDK has no System/Library/Extensions: %s' % ext)
-    outdir = os.path.abspath(a.output_dir)
+    outdir = os.path.abspath(os.path.expanduser(a.output_dir))
     os.makedirs(os.path.join(outdir, 'src'), exist_ok=True)
     decls, thunks, forward, slotted = [], [], set(), []   # slotted: (thunk index, vtable symbol, slot) to check at run time
     bins, sdk_root, nslots = {}, {}, dict(SDK_SLOTS)
