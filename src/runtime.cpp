@@ -1178,7 +1178,7 @@ bool RDNA4Compute::vmBootSelfTest() {
 	if (!context)
 		RLOG("vm: boot VM context setup failed (VMID %u)", vmid);
 	bool hqd = false, inactive = true, fence = false, data = false, clean = false;
-	bool invalidationFailed = false;
+	bool invalidationFailed = false, e4QueueInactive = true;
 	uint32_t forceFail = 0;
 	(void)PE_parse_boot_argn("rdna4-vm-force-fail", &forceFail, sizeof(forceFail));
 	/* rdna4-vm-diag (default 0 = off): which hardware-writing diagnostics may run
@@ -1428,7 +1428,10 @@ bool RDNA4Compute::vmBootSelfTest() {
 				wr(IpDiscovery::HwGc, GcL2FaultDefaultLo, static_cast<uint32_t>(fpBus >> 12));
 				wr(IpDiscovery::HwGc, GcL2FaultDefaultHi, static_cast<uint32_t>(fpBus >> 44));
 				wr(IpDiscovery::HwGc, GcL2Cntl, fpSavedL2 | kL2DefaultPageToSys);
-				(void)gcHubFlush();
+				if (!gcHubFlush()) {
+					invalidationFailed = true;
+					RLOG("vm: F: fault-default flush failed; write diagnostics abandoned");
+				}
 				fpOn = true;
 				RLOG("vm: F: fault default page = system page bus 0x%llx, L2_CNTL 0x%08x -> 0x%08x "
 				     "(was default addr 0x%08x:%08x)", static_cast<unsigned long long>(fpBus),
@@ -1449,7 +1452,10 @@ bool RDNA4Compute::vmBootSelfTest() {
 			if (hqdStop())
 				hqd = false;
 			(void)vmContextInit(c);
-			(void)vmInvalidate(vmid, "force-fail 2");
+			if (!vmInvalidate(vmid, "force-fail 2")) {
+				invalidationFailed = true;
+				RLOG("vm: force-fail recovery invalidate failed; diagnostics abandoned");
+			}
 		}
 		if (!(fence && data && clean)) {
 			const bool baseFence = fence, baseData = data, baseClean = clean;
@@ -1556,9 +1562,11 @@ bool RDNA4Compute::vmBootSelfTest() {
 					}
 					wr(IpDiscovery::HwGc, CpHqdDequeueReq, 0);
 					grbmSelect(0, 0, 0, 0);
-					if (!idle)
+					if (!idle) {
 						RLOG("vm: E4: scratch queue did not dequeue (pipe 1 is not used again; tests move to pipe 2)");
+						e4QueueInactive = false;
 						e4Wedged = true;
+					}
 				}
 				gcFaultClear();
 				if (!vmInvalidate(vmid, "E4 clean")) {
@@ -1626,7 +1634,11 @@ bool RDNA4Compute::vmBootSelfTest() {
 						RLOG("vm: E2: the four mirrored windows are already equal on both hubs; skipped");
 						continue;
 					}
-					(void)gcHubFlush();
+					if (!gcHubFlush()) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: E2: window invalidate failed; variant submission abandoned");
+					}
 				} else if (v == kA) {
 					wr(IpDiscovery::HwGc, GcL2Cntl4, savedL4 | kL2Cntl4TapPhysMask);
 				} else if (v == kB) {
@@ -1645,7 +1657,11 @@ bool RDNA4Compute::vmBootSelfTest() {
 					wr(IpDiscovery::HwGc, GcCtx0PtStartHi, static_cast<uint32_t>(first >> 32));
 					wr(IpDiscovery::HwGc, GcCtx0PtEndLo, static_cast<uint32_t>(first + 7));
 					wr(IpDiscovery::HwGc, GcCtx0PtEndHi, static_cast<uint32_t>((first + 7) >> 32));
-					(void)gcHubFlush();
+					if (!gcHubFlush()) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: B: context-0 table invalidate failed; variant submission abandoned");
+					}
 				} else if (v == kC) {
 					c.rootPhys = c.rootMc;
 					if (!buildTables() || !vmContextInit(c))
@@ -1692,35 +1708,43 @@ bool RDNA4Compute::vmBootSelfTest() {
 					if (!gpuPhysical(c.rootMc, c.rootPhys) || !buildTables() || !vmContextInit(c))
 						RLOG("vm: variant T: table build failed");
 				}
-				gcFaultClear();
-				dumpSetup(tag);
-				if (v == kC || v == kT || v == kD)
-					dumpTables(tag);
-				/* A fresh queue slot for every test where the ASIC has one. */
-				const uint32_t si = slotFirst + slot % slotCount;
-				curPipe = slotPipe[si];
-				curQueue = slotQueue[si];
-				curDoorbell = 0x1a + 2 * (si + 1);
-				slot++;
-				ran[v] = true;
-				passed[v] = attempt(tag, false);
-				if (invalidationFailed)
-					abandon = true;
-				RLOG("vm: variant:%s -> %s (fault status 0x%08x)", tag, passed[v] ? "PASS" : "fail",
-				     rdGc(GcL2FaultStatusLo));
-				if (!hqdStop()) {
-					RLOG("vm: variant: HQD dequeue timed out; the rest is abandoned");
-					abandon = true;
-					hqd = true;    /* still active: the final cleanup retries this slot */
+				if (!invalidationFailed) {
+					gcFaultClear();
+					dumpSetup(tag);
+					if (v == kC || v == kT || v == kD)
+						dumpTables(tag);
+					/* A fresh queue slot for every test where the ASIC has one. */
+					const uint32_t si = slotFirst + slot % slotCount;
+					curPipe = slotPipe[si];
+					curQueue = slotQueue[si];
+					curDoorbell = 0x1a + 2 * (si + 1);
+					slot++;
+					ran[v] = true;
+					passed[v] = attempt(tag, false);
+					if (invalidationFailed)
+						abandon = true;
+					RLOG("vm: variant:%s -> %s (fault status 0x%08x)", tag, passed[v] ? "PASS" : "fail",
+					     rdGc(GcL2FaultStatusLo));
+					if (!hqdStop()) {
+						RLOG("vm: variant: HQD dequeue timed out; the rest is abandoned");
+						abandon = true;
+						hqd = true;    /* still active: the final cleanup retries this slot */
+					} else {
+						hqd = false;
+					}
 				} else {
-					hqd = false;
+					abandon = true;
 				}
 				trail("vm: variant restore");
 				if (v == kE2) {
 					for (uint32_t i = 0; i < nMir; i++)
 						if (rdGc(Reg { 0, mir[i].gc }) != savedWin[i])
 							wr(IpDiscovery::HwGc, Reg { 0, mir[i].gc }, savedWin[i]);
-					(void)gcHubFlush();
+					if (!gcHubFlush()) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: E2 restore flush failed; remaining diagnostics abandoned");
+					}
 				} else if (v == kA) {
 					wr(IpDiscovery::HwGc, GcL2Cntl4, savedL4);
 				} else if (v == kB) {
@@ -1731,11 +1755,16 @@ bool RDNA4Compute::vmBootSelfTest() {
 					wr(IpDiscovery::HwGc, GcCtx0PtStartHi, savedC0[1]);
 					wr(IpDiscovery::HwGc, GcCtx0PtEndLo, savedC0[2]);
 					wr(IpDiscovery::HwGc, GcCtx0PtEndHi, savedC0[3]);
-					(void)gcHubFlush();
+					if (!gcHubFlush()) {
+						invalidationFailed = true;
+						abandon = true;
+						RLOG("vm: B restore flush failed; remaining diagnostics abandoned");
+					}
 				} else if (v == kV) {
 					wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + curVmid - 1 }, 0);
 					if (!vmInvalidate(curVmid, "variant V restore")) {
 						invalidationFailed = true;
+						vmidUsed[curVmid] = true;
 						abandon = true;
 					}
 					curVmid = vmid;
@@ -1751,6 +1780,7 @@ bool RDNA4Compute::vmBootSelfTest() {
 				gcFaultClear();
 				if (!vmInvalidate(vmid, "variant restore")) {
 					invalidationFailed = true;
+					vmidUsed[vmid] = true;
 					abandon = true;
 					RLOG("vm: variant restore invalidate failed; remaining diagnostics abandoned");
 				}
@@ -1769,7 +1799,10 @@ bool RDNA4Compute::vmBootSelfTest() {
 			wr(IpDiscovery::HwGc, GcL2Cntl, fpSavedL2);
 			wr(IpDiscovery::HwGc, GcL2FaultDefaultLo, fpSavedLo);
 			wr(IpDiscovery::HwGc, GcL2FaultDefaultHi, fpSavedHi);
-			(void)gcHubFlush();
+			if (!gcHubFlush()) {
+				invalidationFailed = true;
+				RLOG("vm: F: fault-default restore flush failed");
+			}
 			RLOG("vm: F: fault default page restored (L2_CNTL 0x%08x); dummy page first dwords 0x%08x 0x%08x",
 			     rdGc(GcL2Cntl), *reinterpret_cast<volatile uint32_t *>(fpMem->getBytesNoCopy()),
 			     *(reinterpret_cast<volatile uint32_t *>(fpMem->getBytesNoCopy()) + 1));
@@ -1836,10 +1869,12 @@ bool RDNA4Compute::vmBootSelfTest() {
 		flushed = contextDisabled && vmInvalidate(vmid, "failed boot context cleanup");
 	}
 	IOFree(c.tableShadow, kVmTableBytes);
-	if (!contextDisabled || !flushed || !inactive) {
+	if (!contextDisabled || !flushed || !inactive || invalidationFailed || !e4QueueInactive) {
 		vmidUsed[vmid] = true;
 		if (!inactive)
-			queueUsed[pipe][queue] = true;
+			queueUsed[curPipe][curQueue] = true;
+		if (!e4QueueInactive)
+			queueUsed[1][3] = true;
 		RLOG("vm: boot self-test retained VRAM page table; VMID %u%s reserved until GPU reset",
 		     vmid, inactive ? "" : " and queue");
 	} else {
@@ -1849,7 +1884,8 @@ bool RDNA4Compute::vmBootSelfTest() {
 		gcFaultClear();
 		scrubFaultPage();   // D15: a faulting write may have left data there
 	}
-	const bool ok = context && hqd && fence && data && clean && inactive && flushed;
+	const bool ok = context && contextDisabled && hqd && fence && data && clean &&
+	                inactive && flushed && !invalidationFailed && e4QueueInactive;
 	if (ok)
 		publishResult("vm", "PASS boot self-test");
 	else if (flushed)
