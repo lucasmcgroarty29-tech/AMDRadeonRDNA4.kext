@@ -18,4 +18,18 @@ constexpr bool addWaveMeVmidCount(unsigned int (&counts)[4][16], unsigned int me
 	++counts[me][vmid];
 	return true;
 }
+// Sum the per-ME counts for one VMID. Saturation keeps the helper well-defined
+// even for synthetic test inputs; the hardware wave count is far below this bound.
+constexpr unsigned int waveVmidTotal(const unsigned int (&counts)[4][16], unsigned int vmid) noexcept {
+	if (vmid >= 16)
+		return 0;
+	unsigned int total = 0;
+	for (unsigned int me = 0; me < 4; me++) {
+		if (counts[me][vmid] > ~0u - total)
+			return ~0u;
+		total += counts[me][vmid];
+	}
+	return total;
+}
+
 } // namespace RDNA4

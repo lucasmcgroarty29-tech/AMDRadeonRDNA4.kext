@@ -3695,6 +3695,18 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 				     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
 			}
 		}
+		// Always print the waiting VMID, even when it owns no active waves.
+		// Absence of an ordinary active-VMID row must not be left to inference.
+		for (uint32_t vmid = 0; vmid < 16; vmid++) {
+			const uint32_t total = RDNA4::waveVmidTotal(meVmidWaves, vmid);
+			if (!total && vmid != waitingVmid)
+				continue;
+			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;
+			const int slot = vmid ? vmClientSlotByPasid(pasid) : -1;
+			RLOG("gfx: %s: wave VMID total: VMID %u has %u active waves across all MEs, %s waiting VMID %u, PASID %u, client slot %d, pid %d (%s)",
+			     why, vmid, total, vmid == waitingVmid ? "matches" : "differs from", waitingVmid, pasid, slot,
+			     slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
+		}
 		for (uint32_t k = 0; k < used; k++) {
 			const uint32_t vmid = kinds[k].hw2 >> 24 & 0xf;
 			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;   // IH_VMID_n_LUT: the client this VMID is bound to
