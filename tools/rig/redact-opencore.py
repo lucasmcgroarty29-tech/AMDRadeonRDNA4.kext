@@ -37,10 +37,10 @@ def redact(value: Any, prefix: str = "", parents: tuple[str, ...] = ()) -> tuple
             replacement = None
             is_identity = False
 
-            if parents[-2:] == ("platforminfo", "generic") and key_lower in GENERIC_REDACT:
+            if parents == ("platforminfo", "generic") and key_lower in GENERIC_REDACT:
                 replacement = GENERIC_REDACT[key_lower]
                 is_identity = True
-            elif parents[-2:] == ("platforminfo", "smbios") and key_lower in SMBIOS_REDACT:
+            elif parents == ("platforminfo", "smbios") and key_lower in SMBIOS_REDACT:
                 replacement = SMBIOS_REDACT[key_lower]
                 is_identity = True
 
