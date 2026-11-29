@@ -9,6 +9,16 @@ constexpr bool gfxOrderBefore(unsigned int candidate, unsigned int current) noex
 	       static_cast<unsigned int>(current - candidate) < 0x80000000u;
 }
 
+// A pooled client can acquire a different VMID for each job, so its current c.vmid
+// does not identify an older queued IB. In that mode, return 0 to disable speculative
+// reset and preserve the conservative wedge path.
+constexpr unsigned int gfxResetCandidateVmid(unsigned int vmShared, unsigned int waitingVmid,
+                                             unsigned int oldestVmid, bool hasOldest) noexcept {
+	if (vmShared == 2)
+		return 0;
+	return hasOldest ? oldestVmid : waitingVmid;
+}
+
 // Return the client slot with the oldest non-zero per-client head order, or -1
 // when no client has pending work. Equal orders keep the first slot.
 constexpr int oldestPendingIndex(const unsigned int *orders, unsigned int count) noexcept {
