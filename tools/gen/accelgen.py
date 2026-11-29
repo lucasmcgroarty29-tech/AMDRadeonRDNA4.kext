@@ -207,7 +207,6 @@ def main():
     if not os.path.isdir(ext):
         sys.exit('accelgen: KDK has no System/Library/Extensions: %s' % ext)
     outdir = os.path.abspath(os.path.expanduser(a.output_dir))
-    os.makedirs(os.path.join(outdir, 'src'), exist_ok=True)
     decls, thunks, forward, slotted = [], [], set(), []   # slotted: (thunk index, vtable symbol, slot) to check at run time
     bins, sdk_root, nslots = {}, {}, dict(SDK_SLOTS)
 
@@ -303,6 +302,8 @@ def main():
     hpp += ['class %s;' % e[0] for e in CLASSES]
     hpp += ['enum %s : unsigned int {};' % t for t in ENUMS]
     hpp += ['class %s;' % t for t in sorted(forward - set(ENUMS))]
+    # Create the staging tree only after the KDK has been fully inspected and all outputs are ready.
+    os.makedirs(os.path.join(outdir, 'src'), exist_ok=True)
     for cls, base, size, body, gmeta in decls:
         # getMetaClass first and defined in our kext (rdna4accel.cpp RDNA4_ACCEL_BASE): the key function, so that the compiler emits the
         # class's vtable in our kext. A subclass's Base::f() calls go through it (-fapple-kext: the base's vtable symbol, never a direct
