@@ -2517,7 +2517,11 @@ bool RDNA4Compute::gcHubFlush() {
 	const Reg req { 0, GcInvEng0Req.dword + kGcInvEngGart }, ack { 0, GcInvEng0Ack.dword + kGcInvEngGart };
 	wr(IpDiscovery::HwGc, req, kInvReqVmid0);
 	for (uint32_t us = 0; us < 100000; us += 10) {
-		if (rdGc(ack) & 1)
+		const uint32_t value = rdGc(ack);
+		// rdGc returns kBad (all ones) when the MMIO read fails. Since that
+		// sentinel has bit 0 set, testing the bit alone would mistake an
+		// inaccessible invalidation engine for a completed TLB flush.
+		if (value != kBad && (value & 1))
 			return true;
 		IODelay(10);
 	}
