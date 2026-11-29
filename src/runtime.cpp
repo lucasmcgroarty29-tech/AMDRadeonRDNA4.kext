@@ -3781,7 +3781,9 @@ bool RDNA4Compute::clientRead(int slot, uint64_t va, void *out, uint32_t bytes) 
  * per job, the caller has none to name and the ring is given up as before. */
 bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, const volatile uint32_t *fenceWord,
                                              uint32_t fence, const char *why) {
-	if (resetVmid < 1 || resetVmid > 15)
+	// VMID ownership in vmShared=2 is per job; c.vmid is mutable and does not
+	// identify every pending gfx IB. Never issue CP_VMID_RESET from that mode.
+	if (vmShared == 2 || resetVmid < 1 || resetVmid > 15)
 		return false;
 	RLOG("gfx: %s: waiter VMID %u fence %u of %u is blocked; oldest pending ring IB VMID %u; hub fault 0x%08x at 0x%llx, "
 	     "GRBM 0x%08x, CP_STAT 0x%08x; the CP in the IB at 0x%08x%08x (%u dwords, %u left, offset 0x%x)",
@@ -3987,7 +3989,9 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	}
 	const uint32_t newest = c.gfxOutstanding ? c.gfxFences[c.gfxOutstanding - 1] : fence;
 	RtClient *head = gfxOldestPending();
-	const uint32_t resetVmid = head ? head->vmid : c.vmid;
+	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, head ? head->vmid : 0, head != nullptr);
+	if (vmShared == 2)
+		RLOG("gfx: %s: pooled VMID mode changes VMID per job; refusing speculative head reset and keeping conservative recovery", why);
 	if (head && head != &c)
 		RLOG("gfx: waiter VMID %u fence %u timed out; oldest unretired ring IB belongs to PID %d (%s), VMID %u, fence %u",
 		     c.vmid, newest, head->pid, head->proc, head->vmid, head->gfxFences[0]);
