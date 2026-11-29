@@ -84,7 +84,7 @@ struct Encoder::State {
 		vui.time_scale = c.fpsNum * 2;
 		vui.max_dec_frame_buffering = 1;
 		sps.flags.direct_8x8_inference_flag = 1;
-		sps.flags.sequence.frame_mbs_only_flag = 1;
+		sps.flags.frame_mbs_only_flag = 1;
 		sps.flags.constraint_set1_flag = c.profile == 66;   // (constrained Baseline)
 		sps.flags.vui_parameters_present_flag = 1;
 		sps.profile_idc = StdVideoH264ProfileIdc(c.profile);
@@ -102,9 +102,9 @@ struct Encoder::State {
 		sps.pic_width_in_mbs_minus1 = mbW - 1;
 		sps.pic_height_in_map_units_minus1 = mbH - 1;
 		if (mbW * 16 != c.width || mbH * 16 != c.height) {
-			sps.flags.sequence.frame_cropping_flag = 1;
-			sps.sequence.frame_crop_right_offset = (mbW * 16 - c.width) / 2;
-			sps.sequence.frame_crop_bottom_offset = (mbH * 16 - c.height) / 2;
+			sps.flags.frame_cropping_flag = 1;
+			sps.frame_crop_right_offset = (mbW * 16 - c.width) / 2;
+			sps.frame_crop_bottom_offset = (mbH * 16 - c.height) / 2;
 		}
 		sps.pSequenceParameterSetVui = &vui;
 		pps.flags.deblocking_filter_control_present_flag = 1;

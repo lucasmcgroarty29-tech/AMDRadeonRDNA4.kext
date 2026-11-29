@@ -62,9 +62,6 @@ jobs:
       - name: Encoder GOP state regression test
         run: sh test/test-encoder-sequence.sh
 
-      - name: Encoder GOP state regression test
-        run: sh test/test-encoder-sequence.sh
-
       - name: Native Metal bundle and mtlprobe
         run: |
           sh tools/metal/native/build.sh
