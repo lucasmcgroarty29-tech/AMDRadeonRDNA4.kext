@@ -20,6 +20,7 @@
 
 #include "drr.hpp"
 #include "compute.hpp"
+#include "gfx_pending.hpp"
 #include "flip.hpp"
 #include "klog.hpp"
 #include "userclient.hpp"
@@ -3610,10 +3611,23 @@ void RDNA4Compute::gfxClientRetire(RtClient &c) {
 		retired++;
 	if (!retired)
 		return;
-	for (uint32_t i = retired; i < c.gfxOutstanding; i++)
+	for (uint32_t i = retired; i < c.gfxOutstanding; i++) {
 		c.gfxFences[i - retired] = c.gfxFences[i];
+		c.gfxOrders[i - retired] = c.gfxOrders[i];
+	}
 	c.gfxOutstanding -= retired;
 	gfxClientPending = gfxClientPending >= retired ? gfxClientPending - retired : 0;
+}
+
+// The gfx ring is serial: the oldest unretired IB across clients is the head-of-line
+// submission. Per-client fences are ordered, so only each client's first order is needed.
+RDNA4Compute::RtClient *RDNA4Compute::gfxOldestPending() {
+	uint32_t orders[kClientSlots] {};
+	for (uint32_t i = 0; i < kClientSlots; i++)
+		if (clients[i].gfxOutstanding)
+			orders[i] = clients[i].gfxOrders[0];
+	const int slot = RDNA4::oldestPendingIndex(orders, kClientSlots);
+	return slot >= 0 ? &clients[slot] : nullptr;
 }
 
 void RDNA4Compute::gfxClientReset() {
@@ -3623,6 +3637,7 @@ void RDNA4Compute::gfxClientReset() {
 	gfxWedged = false;
 	gfxParked = false;
 	gfxClientPending = 0;
+	gfxSubmitOrder = 0;
 	for (RtClient &c : clients) {
 		c.gfxOutstanding = 0;
 		if (c.gfxFenceCpu)
@@ -3764,12 +3779,14 @@ bool RDNA4Compute::clientRead(int slot, uint64_t va, void *out, uint32_t bytes) 
  * amdgpu has only the MES or a reset of the whole GPU for it.
  * ponytail: every client in that address space loses its waves; with rdna4-vmshared=2, where address spaces are lent
  * per job, the caller has none to name and the ring is given up as before. */
-bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceWord, uint32_t fence, const char *why) {
-	if (vmid < 1 || vmid > 15)
+bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, const volatile uint32_t *fenceWord,
+                                             uint32_t fence, const char *why) {
+	if (resetVmid < 1 || resetVmid > 15)
 		return false;
-	RLOG("gfx: %s: work in address space %u did not finish (fence %u of %u): hub fault 0x%08x at 0x%llx, GRBM 0x%08x, CP_STAT 0x%08x; "
-	     "the CP in the IB at 0x%08x%08x (%u dwords, %u left, offset 0x%x)", why, vmid, *fenceWord, fence, rdGc(GcL2FaultStatusLo), gcFaultVa(),
-	     rdGc(GrbmStatus), rdGc(CpStat), rdGc(CpIb1BaseHi), rdGc(CpIb1BaseLo), rdGc(CpIb1CmdBufsz), rdGc(CpIb1Bufsz), rdGc(CpIb1Offset));
+	RLOG("gfx: %s: waiter VMID %u fence %u of %u is blocked; oldest pending ring IB VMID %u; hub fault 0x%08x at 0x%llx, "
+	     "GRBM 0x%08x, CP_STAT 0x%08x; the CP in the IB at 0x%08x%08x (%u dwords, %u left, offset 0x%x)",
+	     why, waitingVmid, *fenceWord, fence, resetVmid, rdGc(GcL2FaultStatusLo), gcFaultVa(), rdGc(GrbmStatus), rdGc(CpStat),
+	     rdGc(CpIb1BaseHi), rdGc(CpIb1BaseLo), rdGc(CpIb1CmdBufsz), rdGc(CpIb1Bufsz), rdGc(CpIb1Offset));
 	gfxLogWaves(why);
 
 	// The status keeps the first fault until it is cleared, and the CP's read of VA 0 since the bring-up (gfxFaultMark) holds it: cleared
@@ -3785,27 +3802,50 @@ bool RDNA4Compute::gfxRingRelease(uint32_t vmid, const volatile uint32_t *fenceW
 	}
 
 	bool back = false;
+	uint32_t resetMask = 0;
 	for (uint32_t attempt = 1; attempt <= 2 && !back; attempt++) {
+		const uint32_t targetVmid = resetVmid;
 		const uint32_t index = rdGc(GrbmGfxIndex);
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, 1u << 31);       // all shader engines, as amdgpu writes it
-		wr(IpDiscovery::HwGc, CpVmidReset, 1u << vmid);
+		wr(IpDiscovery::HwGc, CpVmidReset, 1u << targetVmid);
+		resetMask |= 1u << targetVmid;
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
 		for (uint32_t ms = 0; ms < 200 && !(back = fenceReached(*fenceWord, fence)); ms++)
 			IOSleep(1);
 		wr(IpDiscovery::HwGc, CpVmidReset, 0);
-		RLOG("gfx: %s: CP_VMID_RESET 0x%08x, attempt %u: the lost work's fence %s; GRBM 0x%08x, CP_STAT 0x%08x", why, 1u << vmid, attempt,
-		     back ? "came through" : "did not come", rdGc(GrbmStatus), rdGc(CpStat));
+		RLOG("gfx: %s: CP_VMID_RESET 0x%08x (ring head), attempt %u: waiter VMID %u fence %s; GRBM 0x%08x, CP_STAT 0x%08x",
+		     why, 1u << targetVmid, attempt, waitingVmid, back ? "came through" : "did not come", rdGc(GrbmStatus), rdGc(CpStat));
+
+		// If the first reset released the head IB but not the waiting client's fence, retire completed client fences and
+		// redirect the second bounded attempt to the new ring head. This avoids resetting the same, already-finished client.
+		if (!back && attempt == 1) {
+			for (RtClient &client : clients)
+				gfxClientRetire(client);
+			back = fenceReached(*fenceWord, fence);
+			if (!back) {
+				RtClient *head = gfxOldestPending();
+				if (head && head->vmid >= 1 && head->vmid <= 15 && head->vmid != resetVmid) {
+					resetVmid = head->vmid;
+					RLOG("gfx: %s: ring head advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
+					     why, head->pid, resetVmid);
+				}
+			}
+		}
 	}
 	const uint32_t faultVmid = (rdGc(GcL2FaultStatusLo) >> 20) & 0xf;
 
-	// An entry of this client's would end the next compute job in this address space (vmJobFaulted). One of address
+	// An entry in a VMID we reset would end the next compute job in that address space (vmJobFaulted). One of address
 	// space 0's (the ring tests leave one of the CPG's) belongs to no client: as the hub latches the first fault only, it
 	// would hide the next hang's.
-	if (faultVmid == vmid || !faultVmid)
+	if (!faultVmid || (resetMask & (1u << faultVmid)))
 		gcFaultClear();
 
-	if (back)
-		RLOG("gfx: %s: the client's work is ended; the graphics ring is back and stays in service", why);
+	if (back) {
+		if (gfxWedged)
+			RLOG("gfx: %s: waiter VMID %u fence completed after VMID reset(s), but the graphics ring remains wedged", why, waitingVmid);
+		else
+			RLOG("gfx: %s: waiter VMID %u fence completed after VMID reset(s); the graphics ring remains available", why, waitingVmid);
+	}
 	return back;
 }
 
@@ -3856,7 +3896,10 @@ IOReturn RDNA4Compute::gfxClientEmit(RtClient &c, uint64_t ibVa, uint32_t dwords
 	}
 	c.gfxFence = value;
 	gfxKick(gfxRing.wptr());   // its HDP flush makes the ring's packets visible to the CP too (amdgpu #9, done from the CPU side)
-	c.gfxFences[c.gfxOutstanding++] = value;
+	if (!++gfxSubmitOrder)   // zero is reserved for an empty client slot; the 32-bit comparison is wrap-safe within the 128-entry limit
+		++gfxSubmitOrder;
+	c.gfxFences[c.gfxOutstanding] = value;
+	c.gfxOrders[c.gfxOutstanding++] = gfxSubmitOrder;
 	gfxClientPending++;
 	fence = value;
 	if (value <= 64 || !(value % 4096))   // the paravirtual host submits one a draw: a line each was hundreds a second
@@ -3934,10 +3977,21 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	}
 	RLOG("vmid %u: gfx fence %u not reached after %u ms, the CP still for %u ms (%s)", c.vmid, fence, static_cast<uint32_t>(ns / 1000000),
 	     kStillMs, why);
-	/* The wait is over for the caller either way. Everything of this client's on the ring is ended with it: its newest fence coming
-	 * through is what says the ring runs again. */
+	/* The ring is serial across clients. The waiter may be queued behind a different client's IB, so target the oldest
+	 * still-unretired client submission while continuing to wait for this caller's newest fence. */
+	for (RtClient &client : clients)
+		gfxClientRetire(client);
+	if (fenceReached(*c.gfxFenceCpu, fence)) {
+		gfxClientRetire(c);
+		return true;
+	}
 	const uint32_t newest = c.gfxOutstanding ? c.gfxFences[c.gfxOutstanding - 1] : fence;
-	if (gfxRingRelease(c.vmid, c.gfxFenceCpu, newest, why))
+	RtClient *head = gfxOldestPending();
+	const uint32_t resetVmid = head ? head->vmid : c.vmid;
+	if (head && head != &c)
+		RLOG("gfx: waiter VMID %u fence %u timed out; oldest unretired ring IB belongs to PID %d (%s), VMID %u, fence %u",
+		     c.vmid, newest, head->pid, head->proc, head->vmid, head->gfxFences[0]);
+	if (gfxRingRelease(resetVmid, c.vmid, c.gfxFenceCpu, newest, why))
 		gfxClientRetire(c);
 	else
 		gfxClientWedge(why);
