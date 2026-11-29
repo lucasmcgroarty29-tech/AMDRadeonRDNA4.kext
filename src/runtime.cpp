@@ -3639,7 +3639,9 @@ void RDNA4Compute::gfxClientReset() {
 // through SQ_IND without halting them (registers of gc_12_0_0: STATUS.VALID [16], HW_ID2 ME [9:8], PIPE [5:4], VM_ID [27:24]).
 void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 	enum : uint32_t { kStatus = 0x102, kStatePriv = 0x104, kExcpPriv = 0x111, kHwId2 = 0x118, kPcLo = 0x140, kPcHi = 0x141, kExecLo = 0x27e, kKinds = 12 };
-	struct Kind { uint64_t pc; uint32_t count, status, state, excp, hw2, exec, at; };   // at: the first wave's GRBM_GFX_INDEX << 5 | wave
+	struct Kind { uint64_t pc; uint32_t count, consecutiveSamples, status, state, excp, hw2, exec, at; };   // at: the first wave's GRBM_GFX_INDEX << 5 | wave
+	Kind previous[kKinds] {};
+	uint32_t previousUsed = 0;
 	const uint32_t index = rdGc(GrbmGfxIndex);
 	auto sq = [&](uint32_t wave, uint32_t reg) {
 		wr(IpDiscovery::HwGc, SqIndIndex, wave | reg << 16);
@@ -3669,7 +3671,7 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 							k++;
 						if (k == used) {
 							if (used < kKinds)
-								kinds[used++] = { pc, 0, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), hw2, sq(wave, kExecLo),
+								kinds[used++] = { pc, 0, 1, status, sq(wave, kStatePriv), sq(wave, kExcpPriv), hw2, sq(wave, kExecLo),
 								                  (instance | sa << 8 | se << 16) << 5 | wave };
 							else
 								omittedWaves++;
@@ -3679,6 +3681,16 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 					}
 				}
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, index);
+		for (uint32_t k = 0; k < used; k++) {
+			for (uint32_t p = 0; p < previousUsed; p++) {
+				if (RDNA4::sameWaveGroup(previous[p].pc, previous[p].hw2 >> 24 & 0xf, previous[p].hw2 >> 8 & 3,
+				                        previous[p].hw2 >> 4 & 3, kinds[k].pc, kinds[k].hw2 >> 24 & 0xf,
+				                        kinds[k].hw2 >> 8 & 3, kinds[k].hw2 >> 4 & 3)) {
+					kinds[k].consecutiveSamples = RDNA4::nextWaveGroupSamples(true, previous[p].consecutiveSamples);
+					break;
+				}
+			}
+		}
 		RLOG("gfx: %s: waves, pass %u: %u valid, %u PC/VMID/ME/pipe groups, %u waves omitted from detail (cap %u)",
 		     why, pass, valid, used, omittedWaves, kKinds);
 		// The timed-out waiter is not necessarily the VMID owning the waves that
@@ -3711,8 +3723,8 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 			const uint32_t vmid = kinds[k].hw2 >> 24 & 0xf;
 			const uint32_t pasid = vmid ? rd(IpDiscovery::HwOsssys, Reg { 0, vmid }) : 0;   // IH_VMID_n_LUT: the client this VMID is bound to
 			const int slot = vmClientSlotForVmid(vmid, pasid);
-			RLOG("gfx: %s: wave pc 0x%llx x%u: status 0x%08x state 0x%08x excp 0x%08x exec 0x%08x, ME %u pipe %u VMID %u = PASID %u, client slot %d, pid %d (%s)",
-			     why, kinds[k].pc, kinds[k].count, kinds[k].status, kinds[k].state, kinds[k].excp, kinds[k].exec, kinds[k].hw2 >> 8 & 3,
+			RLOG("gfx: %s: wave pc 0x%llx x%u, same group in %u consecutive samples: status 0x%08x state 0x%08x excp 0x%08x exec 0x%08x, ME %u pipe %u VMID %u = PASID %u, client slot %d, pid %d (%s)",
+			     why, kinds[k].pc, kinds[k].count, kinds[k].consecutiveSamples, kinds[k].status, kinds[k].state, kinds[k].excp, kinds[k].exec, kinds[k].hw2 >> 8 & 3,
 			     kinds[k].hw2 >> 4 & 3, vmid, pasid, slot, slot < 0 ? -1 : clients[slot].pid, slot < 0 ? "?" : clients[slot].proc);
 		}
 		if (pass == 2 && used) {   // the most common PC of the last pass: one of its waves' registers and the code around it
@@ -3721,6 +3733,9 @@ void RDNA4Compute::gfxLogWaves(const char *why, uint32_t waitingVmid) {
 				top = kinds[k].count > kinds[top].count ? k : top;
 			dumpWave(why, kinds[top].pc, kinds[top].at, kinds[top].hw2 >> 24 & 0xf);
 		}
+		previousUsed = used;
+		for (uint32_t k = 0; k < used; k++)
+			previous[k] = kinds[k];
 		IODelay(1000);
 	}
 }

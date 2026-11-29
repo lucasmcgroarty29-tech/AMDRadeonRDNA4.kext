@@ -42,4 +42,12 @@ constexpr bool waveClientMatches(bool usePasid, bool active,
 	return usePasid ? (wavePasid != 0 && clientPasid == wavePasid) : (clientVmid == waveVmid);
 }
 
+// The scan observes groups, not individual wave identities. Count consecutive
+// samples in which the same PC/VMID/ME/pipe group is present.
+constexpr unsigned int nextWaveGroupSamples(bool matchedPrevious, unsigned int previousSamples) noexcept {
+	if (!matchedPrevious || !previousSamples)
+		return 1;
+	return previousSamples == ~0u ? ~0u : previousSamples + 1;
+}
+
 } // namespace RDNA4

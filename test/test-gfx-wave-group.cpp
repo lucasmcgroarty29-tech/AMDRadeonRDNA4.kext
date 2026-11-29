@@ -76,6 +76,11 @@ int main() {
 	static_assert(!RDNA4::waveClientMatches(true, true, 12, 0, 12, 0));
 	static_assert(!RDNA4::waveClientMatches(false, false, 8, 0, 8, 0));
 	static_assert(!RDNA4::waveClientMatches(false, true, 8, 0, 0, 0));
+	static_assert(RDNA4::nextWaveGroupSamples(false, 2) == 1);
+	static_assert(RDNA4::nextWaveGroupSamples(true, 0) == 1);
+	static_assert(RDNA4::nextWaveGroupSamples(true, 1) == 2);
+	static_assert(RDNA4::nextWaveGroupSamples(true, 2) == 3);
+	static_assert(RDNA4::nextWaveGroupSamples(true, ~0u) == ~0u);
 	std::puts("gfx wave grouping: PC/VMID/ME/pipe groups and per-VMID totals pass");
 	return 0;
 }
