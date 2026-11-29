@@ -3806,6 +3806,8 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 	bool back = false;
 	uint32_t resetMask = 0;
 	for (uint32_t attempt = 1; attempt <= 2 && !back; attempt++) {
+		if (resetVmid < 1 || resetVmid > 15)
+			break;
 		const uint32_t targetVmid = resetVmid;
 		const uint32_t index = rdGc(GrbmGfxIndex);
 		wr(IpDiscovery::HwGc, GrbmGfxIndex, 1u << 31);       // all shader engines, as amdgpu writes it
@@ -3821,15 +3823,26 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 		// If the first reset released the head IB but not the waiting client's fence, retire completed client fences and
 		// redirect the second bounded attempt to the new ring head. This avoids resetting the same, already-finished client.
 		if (!back && attempt == 1) {
-			for (RtClient &client : clients)
+			for (RtClient &client : clients) {
 				gfxClientRetire(client);
+				retireIbFences(client);
+			}
 			back = fenceReached(*fenceWord, fence);
 			if (!back) {
 				RtClient *head = gfxOldestPending();
 				if (head && head->vmid >= 1 && head->vmid <= 15 && head->vmid != resetVmid) {
-					resetVmid = head->vmid;
-					RLOG("gfx: %s: ring head advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
-					     why, head->pid, resetVmid);
+					const bool nextSharedWedged = head->shared && head->sq < kSharedQueues && sharedQ[head->sq].wedged;
+					const bool nextSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, head->ibOutstanding != 0, nextSharedWedged);
+					const uint32_t nextVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, nextSafe);
+					if (nextVmid) {
+						resetVmid = nextVmid;
+						RLOG("gfx: %s: ring head advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
+						     why, head->pid, resetVmid);
+					} else {
+						resetVmid = 0;
+						RLOG("gfx: %s: next ring head VMID %u has compute work or an unhealthy compute queue; no second VMID reset",
+						     why, head->vmid);
+					}
 				}
 			}
 		}
@@ -3981,17 +3994,23 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	     kStillMs, why);
 	/* The ring is serial across clients. The waiter may be queued behind a different client's IB, so target the oldest
 	 * still-unretired client submission while continuing to wait for this caller's newest fence. */
-	for (RtClient &client : clients)
+	for (RtClient &client : clients) {
 		gfxClientRetire(client);
+		retireIbFences(client);
+	}
 	if (fenceReached(*c.gfxFenceCpu, fence)) {
 		gfxClientRetire(c);
 		return true;
 	}
 	const uint32_t newest = c.gfxOutstanding ? c.gfxFences[c.gfxOutstanding - 1] : fence;
 	RtClient *head = gfxOldestPending();
-	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, head ? head->vmid : 0, head != nullptr);
-	if (vmShared == 2)
-		RLOG("gfx: %s: pooled VMID mode changes VMID per job; refusing speculative head reset and keeping conservative recovery", why);
+	RtClient *target = head ? head : &c;
+	const bool sharedQueueWedged = target->shared && target->sq < kSharedQueues && sharedQ[target->sq].wedged;
+	const bool resetSafe = RDNA4::gfxVmidResetSafe(vmShared, rtWedged, target->ibOutstanding != 0, sharedQueueWedged);
+	const uint32_t resetVmid = RDNA4::gfxResetCandidateVmid(vmShared, c.vmid, target->vmid, true, resetSafe);
+	if (!resetSafe)
+		RLOG("gfx: %s: refusing head VMID reset (mode %u, compute outstanding %u, compute runtime wedged %u, shared queue wedged %u); using conservative gfx-ring wedge",
+		     why, vmShared, target->ibOutstanding, rtWedged, sharedQueueWedged);
 	if (head && head != &c)
 		RLOG("gfx: waiter VMID %u fence %u timed out; oldest unretired ring IB belongs to PID %d (%s), VMID %u, fence %u",
 		     c.vmid, newest, head->pid, head->proc, head->vmid, head->gfxFences[0]);
