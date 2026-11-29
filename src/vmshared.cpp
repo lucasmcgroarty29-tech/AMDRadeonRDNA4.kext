@@ -40,6 +40,10 @@ bool RDNA4Compute::poolFenceReached(void *context, uint32_t domain, uint32_t seq
 // The two shared queues' homes: one per MEC pipe, queue 2 (queue 0 of pipe 0 is the boot queue, (0,1) is the boot self-test's slot). They use the
 // pool areas past the client slots (kVmQueueBase + 8 and 9 strides), so no client slot is touched.
 bool RDNA4Compute::sharedStart(uint32_t k) {
+	// A previous stop timed out. Never zero/reinitialize the ring or its
+	// fence memory while the old HQD may still be fetching from it.
+	if (resumeQuarantined)
+		return false;
 	SharedQueue &s = sharedQ[k];
 	s.pipe = k;
 	s.queue = 2;
@@ -73,6 +77,10 @@ bool RDNA4Compute::sharedStart(uint32_t k) {
 // Called under rtLock when the first shared client opens (and again after a resume): SH_MEM_CONFIG/BASES for every VMID, once, like
 // gfx_v12_0_constants_init, then both queues.
 bool RDNA4Compute::vmSharedEnsure() {
+	// A failed queue stop is not recoverable by simply starting it again:
+	// its old ring backing may still be GPU-reachable.
+	if (resumeQuarantined)
+		return false;
 	if (sharedInit)
 		return true;
 	rdna4Step("vmSharedEnsure: GC awake (gcEnsureAwake)");
@@ -116,11 +124,16 @@ void RDNA4Compute::sharedStopAll(const char *why) {
 				IODelay(10);
 		}
 		wr(IpDiscovery::HwGc, CpHqdDequeueReq, 0);
-		if (!idle)
-			SLOG("shared queue %u (%s): dequeue timeout (ACTIVE 0x%08x)", k, why, rdGc(CpHqdActive));
+		if (!idle) {
+			SLOG("shared queue %u (%s): dequeue timeout (ACTIVE 0x%08x); queue remains quarantined", k, why, rdGc(CpHqdActive));
+			s.wedged = true;
+			resumeQuarantined = true;
+		}
 		grbmSelect(0, 0, 0, 0);
-		s.up = false;
-		queueUsed[s.pipe][s.queue] = false;
+		// Keep software ownership consistent with hardware. In particular,
+		// do not advertise this HQD as free after a dequeue timeout.
+		s.up = !idle;
+		queueUsed[s.pipe][s.queue] = !idle;
 	}
 	sharedInit = false;
 }
@@ -187,14 +200,22 @@ bool RDNA4Compute::recoverSharedQueue(uint32_t k, uint32_t guiltyVmid, const cha
 	}
 	/* The hung waves fault again as soon as the hub's entry is cleared (the state dump above clears it), until they are reset. What they
 	 * left there would end this address space's next job at its first look (2026-10-07: three SubmitIb tests "faulted" after 8 us). */
-	if (((rdGc(GcL2FaultStatusLo) >> 20) & 0xf) == guiltyVmid)
-		gcFaultClear();
+	const uint32_t faultStatus = rdGc(GcL2FaultStatusLo);
+	bool faultClearOk = true;
+	if (faultStatus == 0xffffffffu) {
+		faultClearOk = false;
+		SLOG("%s: shared queue %u: fault-status MMIO read failed; leaving fault status untouched", tag, k);
+	} else if (faultStatus && ((faultStatus >> 20) & 0xf) == guiltyVmid) {
+		faultClearOk = gcFaultClear();
+		if (!faultClearOk)
+			SLOG("%s: shared queue %u: fault-control MMIO read failed; recovered queue remains unavailable", tag, k);
+	}
 	SLOG("%s: shared queue %u: waves reset %u time(s), the queue left as it was (RLC safe mode %s): %s%s", tag, k, resets,
 	     safe ? "acknowledged" : "NOT acknowledged", proof ? "it runs" : "it does not run",
 	     !proof ? "" : fences ? ", its fences are through" : ", but no fence comes through");
 	if (!fences)
 		logComputeQueueState(tag, s.pipe, s.queue, 0);
-	s.wedged = !fences;
+	s.wedged = !fences || !faultClearOk;
 	/* The proof and the fence ran behind everything that was in the ring, so the jobs that were in it are over. Their queue-fence numbers count as
 	 * reached so the VMIDs they held are idle again (a job that did not run to completion never signals its client's own fence, and
 	 * that wait times out), and the ring is empty. */
@@ -202,7 +223,7 @@ bool RDNA4Compute::recoverSharedQueue(uint32_t k, uint32_t guiltyVmid, const cha
 	s.jobHead = s.jobCount = s.ringUsed = 0;
 	flushHdp();
 	SLOG("%s: shared queue %u %s", tag, k, fences ? "recovered (a packet and a fence went through)" : "NOT recovered: wedged");
-	return fences;
+	return fences && faultClearOk;
 }
 
 /* ---- rdna4-vmshared=2: VMIDs from the pool ---------------------------------------------------------------------- */
@@ -262,46 +283,88 @@ uint32_t RDNA4Compute::vmAcquire(RtClient &c) {
 	if (g.rebind) {
 		/* A fault latched while the VMID was the previous owner's is the previous owner's: say so, and clear it before the VMID is re-targeted. */
 		const uint32_t st = rdGc(GcL2FaultStatusLo);
+		if (st == 0xffffffffu) {
+			SLOG("VMID %u: fault-status read failed before rebind; quarantining rather than attributing the fault to VMID 15", g.vmid);
+			vmPool.quarantine(g.vmid);
+			c.vmid = 0;
+			return 0;
+		}
 		if (st && ((st >> 20) & 0xf) == g.vmid) {
 			const RtClient *prev = reinterpret_cast<const RtClient *>(g.prevOwner);
-			SLOG("VMID %u: fault status 0x%08x latched before its rebind belongs to its previous owner (client slot %d), cleared", g.vmid, st,
+			SLOG("VMID %u: fault status 0x%08x latched before its rebind belongs to its previous owner (client slot %d)", g.vmid, st,
 			     prev >= clients && prev < clients + kClientSlots ? static_cast<int>(prev - clients) : -1);
-			gcFaultClear();
+			if (!gcFaultClear()) {
+				SLOG("VMID %u: fault-status clear control read failed; quarantining before rebind", g.vmid);
+				vmPool.quarantine(g.vmid);
+				c.vmid = 0;
+				return 0;
+			}
 		}
 		c.vmid = g.vmid;
 		if (!vmContextInit(c)) {
-			SLOG("VMID %u: context programming for client slot %d failed", g.vmid, static_cast<int>(&c - clients));
-			uint32_t dropped = 0;
-			vmPool.forget(reinterpret_cast<uintptr_t>(&c), true, dropped);
+			SLOG("VMID %u: context programming for client slot %d failed; quarantining it", g.vmid, static_cast<int>(&c - clients));
+			const Reg context { 0, GcCtx1Cntl.dword + g.vmid - 1 };
+			wr(IpDiscovery::HwGc, context, 0);
+			wr(IpDiscovery::HwOsssys, Reg { 0, g.vmid }, 0);
+			const bool contextDisabled = rdGc(context) == 0;
+			const bool invalidated = contextDisabled && vmInvalidate(g.vmid, "vmpool context-init failure");
+			vmPool.quarantine(g.vmid);
+			if (!contextDisabled || !invalidated)
+				SLOG("VMID %u: failed context-init teardown not acknowledged (context %s, invalidate %s); pinned until reset",
+				     g.vmid, contextDisabled ? "disabled" : "UNKNOWN", invalidated ? "acked" : "FAILED");
+			c.vmid = 0;
 			return 0;
 		}
 		wr(IpDiscovery::HwOsssys, Reg { 0, g.vmid }, c.pasid);      // IH_VMID_n_LUT = PASID: a fault vector from this VMID names the client
-		(void)vmInvalidate(g.vmid, "vmpool rebind");
+		if (!vmInvalidate(g.vmid, "vmpool rebind")) {
+			SLOG("VMID %u: rebind invalidate timed out; context disabled and VMID quarantined", g.vmid);
+			wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + g.vmid - 1 }, 0);
+			wr(IpDiscovery::HwOsssys, Reg { 0, g.vmid }, 0);
+			vmPool.quarantine(g.vmid);
+			c.vmid = 0;
+			return 0;
+		}
 		if (g.stolen)
 			SLOG("VMID %u: rebound from client slot %d to slot %d (PASID %u)", g.vmid,
 			     reinterpret_cast<const RtClient *>(g.prevOwner) >= clients ? static_cast<int>(reinterpret_cast<const RtClient *>(g.prevOwner) - clients) : -1,
 			     static_cast<int>(&c - clients), c.pasid);
 	} else {
 		c.vmid = g.vmid;
-		if (g.flush)
-			(void)vmInvalidate(g.vmid, "vmpool flush");
+		if (g.flush && !vmInvalidate(g.vmid, "vmpool flush")) {
+			SLOG("VMID %u: reuse invalidate timed out; context disabled and VMID quarantined", g.vmid);
+			wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + g.vmid - 1 }, 0);
+			wr(IpDiscovery::HwOsssys, Reg { 0, g.vmid }, 0);
+			vmPool.quarantine(g.vmid);
+			c.vmid = 0;
+			return 0;
+		}
 	}
 	return g.vmid;
 }
 
 // The client closes: every VMID it owns goes back to the pool with its context switched off, its IH LUT entry cleared and its TLB flushed.
-void RDNA4Compute::vmReleaseVmids(RtClient &c) {
+bool RDNA4Compute::vmReleaseVmids(RtClient &c) {
 	const uintptr_t owner = reinterpret_cast<uintptr_t>(&c);
+	bool ok = true;
 	for (uint32_t v = Vmid::kFirst; v <= Vmid::kLast; v++) {
 		if (vmPool.ownerOf(v) != owner)
 			continue;
-		wr(IpDiscovery::HwGc, Reg { 0, GcCtx1Cntl.dword + v - 1 }, 0);
+		const Reg context { 0, GcCtx1Cntl.dword + v - 1 };
+		wr(IpDiscovery::HwGc, context, 0);
+		const bool contextDisabled = rdGc(context) == 0;
 		wr(IpDiscovery::HwOsssys, Reg { 0, v }, 0);
-		(void)vmInvalidate(v, "vmpool release");
+		const bool invalidated = vmInvalidate(v, "vmpool release");
+		if (!contextDisabled || !invalidated) {
+			ok = false;
+			SLOG("VMID %u: release teardown not acknowledged (context %s, invalidate %s); quarantined until GPU reset",
+			     v, contextDisabled ? "disabled" : "UNKNOWN", invalidated ? "acked" : "FAILED");
+			vmPool.quarantine(v);
+		}
 	}
 	uint32_t first = 0;
 	vmPool.forget(owner, true, first);
 	c.vmid = 0;
+	return ok;
 }
 
 int RDNA4Compute::vmClientSlotByPasid(uint32_t pasid) const {
