@@ -9,8 +9,10 @@ classes' metaclasses get the real one as their superclass at the same time.
 
     python3 tools/gen/accelgen.py --kdk /Library/Developer/KDKs/KDK_....kdk [--output-dir /tmp/rdna4-abi]
 
-writes src/ioaccel.hpp (the declarations), src/ioaccel_thunks.S (the thunks and their table), src/ioaccel_symbols.inc (the
-names, in table order) and src/ioaccel_slots.inc (the vtable slot each virtual thunk's function must be in). The KDK's slots must match the running macOS's: rdna4accel.cpp checks the known ones before using them.
+writes <output-dir>/src/ioaccel.hpp (the declarations), <output-dir>/src/ioaccel_thunks.S (the thunks and their table),
+<output-dir>/src/ioaccel_symbols.inc (the names, in table order) and <output-dir>/src/ioaccel_slots.inc (the vtable slot each
+virtual thunk's function must be in). The default output directory is the repository root. The KDK's slots must match the
+running macOS's: rdna4accel.cpp checks the known ones before using them.
 """
 import argparse, os, re, struct, subprocess, sys
 
