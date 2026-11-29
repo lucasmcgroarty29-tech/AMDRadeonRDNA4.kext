@@ -42,7 +42,7 @@ constexpr bool resetCandidatePolicy() {
 	       RDNA4::gfxResetCandidateVmid(0, 8, 10, true, false) == 0 &&
 	       RDNA4::gfxResetCandidateVmid(0, 8, 0, true, true) == 0 &&
 	       RDNA4::gfxResetCandidateVmid(0, 0, 16, true, true) == 0 &&
-	       RDNA4::gfxResetCandidateVmid(0, 8, 16, false, true) == 0;
+	       RDNA4::gfxResetCandidateVmid(0, 16, 0, false, true) == 0;
 }
 
 static_assert(normalOrder());
