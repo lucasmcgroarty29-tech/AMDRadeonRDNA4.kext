@@ -3619,8 +3619,8 @@ void RDNA4Compute::gfxClientRetire(RtClient &c) {
 	gfxClientPending = gfxClientPending >= retired ? gfxClientPending - retired : 0;
 }
 
-// The gfx ring is serial: the oldest unretired IB across clients is the head-of-line
-// submission. Per-client fences are ordered, so only each client's first order is needed.
+// The CP consumes one ring stream: each client's first unretired fence gives an
+// ordering candidate for the oldest pending client IB. It is not proof of the active shader owner.
 RDNA4Compute::RtClient *RDNA4Compute::gfxOldestPending() {
 	uint32_t orders[kClientSlots] {};
 	for (uint32_t i = 0; i < kClientSlots; i++)
@@ -3785,7 +3785,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 	// identify every pending gfx IB. Never issue CP_VMID_RESET from that mode.
 	if (vmShared == 2 || resetVmid < 1 || resetVmid > 15)
 		return false;
-	RLOG("gfx: %s: waiter VMID %u fence %u of %u is blocked; oldest pending ring IB VMID %u; hub fault 0x%08x at 0x%llx, "
+	RLOG("gfx: %s: waiter VMID %u fence %u of %u is blocked; oldest unretired IB candidate VMID %u; hub fault 0x%08x at 0x%llx, "
 	     "GRBM 0x%08x, CP_STAT 0x%08x; the CP in the IB at 0x%08x%08x (%u dwords, %u left, offset 0x%x)",
 	     why, waitingVmid, *fenceWord, fence, resetVmid, rdGc(GcL2FaultStatusLo), gcFaultVa(), rdGc(GrbmStatus), rdGc(CpStat),
 	     rdGc(CpIb1BaseHi), rdGc(CpIb1BaseLo), rdGc(CpIb1CmdBufsz), rdGc(CpIb1Bufsz), rdGc(CpIb1Offset));
@@ -3831,7 +3831,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 			return false;
 		}
 		if (refreshedVmid != resetVmid)
-			RLOG("gfx: %s: ring head changed during diagnostics; recovery target refreshed from VMID %u to VMID %u",
+			RLOG("gfx: %s: oldest unretired candidate changed during diagnostics; target refreshed from VMID %u to VMID %u",
 			     why, resetVmid, refreshedVmid);
 		resetVmid = refreshedVmid;
 	}
@@ -3855,7 +3855,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 		for (uint32_t ms = 0; ms < 200 && !(back = fenceReached(*fenceWord, fence)); ms++)
 			IOSleep(1);
 		wr(IpDiscovery::HwGc, CpVmidReset, 0);
-		RLOG("gfx: %s: CP_VMID_RESET 0x%08x (ring head), attempt %u: waiter VMID %u fence %s; GRBM 0x%08x, CP_STAT 0x%08x",
+		RLOG("gfx: %s: CP_VMID_RESET 0x%08x (oldest-unretired candidate), attempt %u: waiter VMID %u fence %s; GRBM 0x%08x, CP_STAT 0x%08x",
 		     why, 1u << targetVmid, attempt, waitingVmid, back ? "came through" : "did not come", rdGc(GrbmStatus), rdGc(CpStat));
 
 		// If the first reset released the head IB but not the waiting client's fence, retire completed client fences and
@@ -3875,7 +3875,7 @@ bool RDNA4Compute::gfxRingRelease(uint32_t resetVmid, uint32_t waitingVmid, cons
 					const uint32_t nextVmid = RDNA4::gfxResetCandidateVmid(vmShared, waitingVmid, head->vmid, true, nextSafe);
 					if (nextVmid) {
 						if (nextVmid != resetVmid)
-							RLOG("gfx: %s: ring head advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
+							RLOG("gfx: %s: oldest unretired candidate advanced to another client (PID %d, VMID %u); second recovery targets that VMID",
 							     why, head->pid, nextVmid);
 						resetVmid = nextVmid;
 					} else {
@@ -4037,8 +4037,9 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 	}
 	RLOG("vmid %u: gfx fence %u not reached after %u ms, the CP still for %u ms (%s)", c.vmid, fence, static_cast<uint32_t>(ns / 1000000),
 	     kStillMs, why);
-	/* The ring is serial across clients. The waiter may be queued behind a different client's IB, so target the oldest
-	 * still-unretired client submission while continuing to wait for this caller's newest fence. */
+	/* The ring is serial across clients. The waiter may be queued behind another client's IB, so use the oldest
+	 * still-unretired client-fence candidate, while continuing to wait for this caller's newest fence. Fence order is not
+	 * proof that this candidate owns the shader wave currently blocking the graphics pipeline. */
 	for (RtClient &client : clients) {
 		gfxClientRetire(client);
 		retireIbFences(client);
@@ -4060,7 +4061,7 @@ bool RDNA4Compute::gfxClientWait(RtClient &c, uint32_t fence, uint32_t timeoutMs
 		gfxLogWaves(why);   // retain the read-only wave snapshot even when recovery is refused
 	}
 	if (head && head != &c)
-		RLOG("gfx: waiter VMID %u fence %u timed out; oldest unretired ring IB belongs to PID %d (%s), VMID %u, fence %u",
+		RLOG("gfx: waiter VMID %u fence %u timed out; oldest unretired IB candidate is PID %d (%s), VMID %u, fence %u",
 		     c.vmid, newest, head->pid, head->proc, head->vmid, head->gfxFences[0]);
 	if (gfxRingRelease(resetVmid, c.vmid, c.gfxFenceCpu, newest, why))
 		gfxClientRetire(c);
