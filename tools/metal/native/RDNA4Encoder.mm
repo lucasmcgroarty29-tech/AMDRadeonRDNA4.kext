@@ -5,6 +5,7 @@
 #include "RDNA4Encoder.h"
 
 #include "RDNA4VkVideo.h"
+#include "RDNA4EncoderSequence.h"
 
 #include <algorithm>
 #include <string.h>
@@ -64,8 +65,7 @@ struct Encoder::State {
 	VkVideoEncodeRateControlInfoKHR rate { VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR };
 	std::vector<uint8_t> parameterSets;
 	bool ok = false;
-	uint32_t frame = 0, sinceKey = 0, idrId = 0;   // pictures encoded, since the last IDR picture, IDR pictures
-	int32_t lastSlot = -1;                         // the slot of the picture the next refers to
+	SequenceState sequence;
 	StdVideoEncodeH264ReferenceInfo refInfo[2] {};
 	StdVideoEncodeH265ReferenceInfo refInfo5[2] {};
 
@@ -84,7 +84,7 @@ struct Encoder::State {
 		vui.time_scale = c.fpsNum * 2;
 		vui.max_dec_frame_buffering = 1;
 		sps.flags.direct_8x8_inference_flag = 1;
-		sps.flags.frame_mbs_only_flag = 1;
+		sps.flags.sequence.frame_mbs_only_flag = 1;
 		sps.flags.constraint_set1_flag = c.profile == 66;   // (constrained Baseline)
 		sps.flags.vui_parameters_present_flag = 1;
 		sps.profile_idc = StdVideoH264ProfileIdc(c.profile);
@@ -102,9 +102,9 @@ struct Encoder::State {
 		sps.pic_width_in_mbs_minus1 = mbW - 1;
 		sps.pic_height_in_map_units_minus1 = mbH - 1;
 		if (mbW * 16 != c.width || mbH * 16 != c.height) {
-			sps.flags.frame_cropping_flag = 1;
-			sps.frame_crop_right_offset = (mbW * 16 - c.width) / 2;
-			sps.frame_crop_bottom_offset = (mbH * 16 - c.height) / 2;
+			sps.flags.sequence.frame_cropping_flag = 1;
+			sps.sequence.frame_crop_right_offset = (mbW * 16 - c.width) / 2;
+			sps.sequence.frame_crop_bottom_offset = (mbH * 16 - c.height) / 2;
 		}
 		sps.pSequenceParameterSetVui = &vui;
 		pps.flags.deblocking_filter_control_present_flag = 1;
@@ -239,10 +239,9 @@ bool Encoder::encode(IOSurfaceRef surface, bool forceKey, std::vector<uint8_t> &
 	if (!s.ok)
 		return false;
 	const int32_t sliceQp = qp >= 0 && !s.c.bitrate ? std::min(qp, 51) : int32_t(s.c.qp);
-	key = forceKey || s.lastSlot < 0 || (s.c.keyInterval && s.sinceKey >= s.c.keyInterval);
-	if (key)
-		s.sinceKey = 0;
-	const int32_t slot = s.lastSlot == 0 ? 1 : 0;
+	key = s.sequence.shouldKey(forceKey, s.c.keyInterval);
+	const uint32_t pictureSinceKey = s.sequence.pictureSinceKey(key);
+	const int32_t slot = s.sequence.lastSlot == 0 ? 1 : 0;
 	std::vector<uint8_t> bits;
 	bool encoded;
 	if (s.c.hevc) {
@@ -251,7 +250,7 @@ bool Encoder::encode(IOSurfaceRef surface, bool forceKey, std::vector<uint8_t> &
 		memset(lists.RefPicList1, STD_VIDEO_H265_NO_REFERENCE_PICTURE, sizeof(lists.RefPicList1));
 		StdVideoH265ShortTermRefPicSet rps {};
 		if (!key) {
-			lists.RefPicList0[0] = uint8_t(s.lastSlot);
+			lists.RefPicList0[0] = uint8_t(s.sequence.lastSlot);
 			rps.num_negative_pics = 1;   // (the picture before, delta POC -1, used by this one)
 			rps.used_by_curr_pic_s0_flag = 1;
 		}
@@ -260,7 +259,7 @@ bool Encoder::encode(IOSurfaceRef surface, bool forceKey, std::vector<uint8_t> &
 		pic.flags.IrapPicFlag = key;
 		pic.flags.pic_output_flag = 1;
 		pic.pic_type = key ? STD_VIDEO_H265_PICTURE_TYPE_IDR : STD_VIDEO_H265_PICTURE_TYPE_P;
-		pic.PicOrderCntVal = int32_t(s.sinceKey);
+		pic.PicOrderCntVal = int32_t(pictureSinceKey);
 		pic.pRefLists = &lists;
 		pic.pShortTermRefPicSet = &rps;
 		StdVideoEncodeH265SliceSegmentHeader header {};
@@ -276,22 +275,22 @@ bool Encoder::encode(IOSurfaceRef surface, bool forceKey, std::vector<uint8_t> &
 		self.PicOrderCntVal = pic.PicOrderCntVal;
 		VkVideoEncodeH265DpbSlotInfoKHR selfInfo { VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR, nullptr, &self };
 		VkVideoEncodeH265DpbSlotInfoKHR refInfo { VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR, nullptr,
-			                                      key ? nullptr : &s.refInfo5[s.lastSlot] };
-		const vkv::Slot ref { s.lastSlot, &refInfo };
+			                                      key ? nullptr : &s.refInfo5[s.sequence.lastSlot] };
+		const vkv::Slot ref { s.sequence.lastSlot, &refInfo };
 		encoded = vkv::encode(s.encoder, surface, &info, { slot, &selfInfo }, key ? nullptr : &ref, key ? 0 : 1, bits);
 	} else {
 		StdVideoEncodeH264ReferenceListsInfo lists {};
 		memset(lists.RefPicList0, STD_VIDEO_H264_NO_REFERENCE_PICTURE, sizeof(lists.RefPicList0));
 		memset(lists.RefPicList1, STD_VIDEO_H264_NO_REFERENCE_PICTURE, sizeof(lists.RefPicList1));
 		if (!key)
-			lists.RefPicList0[0] = uint8_t(s.lastSlot);
+			lists.RefPicList0[0] = uint8_t(s.sequence.lastSlot);
 		StdVideoEncodeH264PictureInfo pic {};
 		pic.flags.IdrPicFlag = key;
 		pic.flags.is_reference = 1;
-		pic.idr_pic_id = uint16_t(s.idrId);
+		pic.idr_pic_id = uint16_t(s.sequence.idrId);
 		pic.primary_pic_type = key ? STD_VIDEO_H264_PICTURE_TYPE_IDR : STD_VIDEO_H264_PICTURE_TYPE_P;
-		pic.frame_num = s.sinceKey;
-		pic.PicOrderCnt = int32_t(2 * s.sinceKey);
+		pic.frame_num = pictureSinceKey;
+		pic.PicOrderCnt = int32_t(2 * pictureSinceKey);
 		pic.pRefLists = &lists;
 		StdVideoEncodeH264SliceHeader header {};
 		header.slice_type = key ? STD_VIDEO_H264_SLICE_TYPE_I : STD_VIDEO_H264_SLICE_TYPE_P;
@@ -304,12 +303,12 @@ bool Encoder::encode(IOSurfaceRef surface, bool forceKey, std::vector<uint8_t> &
 		self.PicOrderCnt = pic.PicOrderCnt;
 		VkVideoEncodeH264DpbSlotInfoKHR selfInfo { VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR, nullptr, &self };
 		VkVideoEncodeH264DpbSlotInfoKHR refInfo { VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR, nullptr,
-			                                      key ? nullptr : &s.refInfo[s.lastSlot] };
-		const vkv::Slot ref { s.lastSlot, &refInfo };
+			                                      key ? nullptr : &s.refInfo[s.sequence.lastSlot] };
+		const vkv::Slot ref { s.sequence.lastSlot, &refInfo };
 		encoded = vkv::encode(s.encoder, surface, &info, { slot, &selfInfo }, key ? nullptr : &ref, key ? 0 : 1, bits);
 	}
 	if (!encoded) {
-		LOG("picture %u not encoded", s.frame);
+		LOG("picture %u not encoded", s.sequence.frame);
 		return false;
 	}
 	out.clear();
@@ -319,11 +318,7 @@ bool Encoder::encode(IOSurfaceRef surface, bool forceKey, std::vector<uint8_t> &
 	if (bits.size() < 4 || bits[0] || bits[1] || (bits[2] != 1 && (bits[2] || bits[3] != 1)))
 		out.insert(out.end(), start, start + 4);
 	out.insert(out.end(), bits.begin(), bits.end());
-	if (key)
-		s.idrId++;
-	s.lastSlot = slot;
-	s.sinceKey++;
-	s.frame++;
+	s.sequence.commit(key, slot);
 	return true;
 }
 
